@@ -1,0 +1,157 @@
+package app.gutbuster
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import java.io.File
+import java.time.LocalDate
+
+class MainActivity : ComponentActivity() {
+    private val repo by lazy { LocalRepository.get(this) }
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    private val saveCsv = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { write(it) { Csv.export(repo.data.value) } }
+    private val saveBackup = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
+        write(it) { Json.backup(repo.data.value, Backups.images(this)) }
+    }
+    private val openBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) import(uri) }
+    private var imageDone: ((String) -> Unit)? = null
+    private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val done = imageDone; imageDone = null
+        if (uri != null && done != null) try { done(storeImage(uri)) } catch (e: Exception) { toast("Could not use that picture: ${e.message}") }
+    }
+
+    private fun write(uri: Uri?, text: () -> String) {
+        if (uri == null) return
+        try {
+            contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text().toByteArray()) }
+            toast("Saved")
+        } catch (e: Exception) { toast("Could not save: ${e.message}") }
+    }
+
+    private fun import(uri: Uri) = try {
+        val text = contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) }
+        val p = Json.parseBackup(text)
+        val items = Json.newOnly(p, repo.data.value)
+        check(Backups.save(this, "before-import")) { "could not back up the current data first" }
+        Json.saveImages(p.images, Backups.images(this))
+        repo.put(items)
+        toast("Imported ${items.size} new records" + if (items.size < p.items.size) " (${p.items.size - items.size} already here)" else "")
+    } catch (e: Exception) { toast("Could not import: ${e.message}") }
+
+    /** Pictures are copied in, shrunk to 1080 px, so they survive the original being deleted and fit in backups. */
+    private fun storeImage(uri: Uri): String {
+        val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+        var sample = 1
+        while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= 1080) sample *= 2
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        val scale = minOf(1.0, 1080.0 / maxOf(bmp.width, bmp.height))
+        val out = if (scale < 1) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
+        val name = newId() + ".jpg"
+        val dir = Backups.images(this).apply { mkdirs() }
+        File(dir, name).outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        return name
+    }
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        val actions = Actions(
+            exportCsv = { saveCsv.launch("gutbuster-log-${LocalDate.now()}.csv") },
+            backup = { saveBackup.launch("gutbuster-backup-${LocalDate.now()}.json") },
+            import = { openBackup.launch(arrayOf("*/*")) },
+            pickImage = { done -> imageDone = done; pickImage.launch("image/*") },
+            imageDir = Backups.images(this),
+            restore = { f -> try { Backups.restore(this, repo, f); toast("Restored") } catch (e: Exception) { toast("Could not restore: ${e.message}") } },
+            backups = { Backups.list(this) },
+            backupError = { Backups.lastError(this) },
+        )
+        setContent { AppUi(repo, actions) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Backups.daily(this, repo.data.value, System.currentTimeMillis())
+    }
+}
+
+class Actions(
+    val exportCsv: () -> Unit = {}, val backup: () -> Unit = {}, val import: () -> Unit = {},
+    val pickImage: ((String) -> Unit) -> Unit = {}, val imageDir: File? = null,
+    val restore: (File) -> Unit = {}, val backups: () -> List<File> = { emptyList() }, val backupError: () -> String = { "" },
+)
+
+/** Pages that open over the tabs. */
+sealed interface Page {
+    data class AddEntry(val date: LocalDate, val entry: Entry? = null, val food: String? = null) : Page
+    data class EditFood(val food: Food) : Page
+    data class ViewRecipe(val id: String) : Page
+    data class Cook(val id: String, val factor: Double) : Page
+}
+
+val Accent = Color(0xFFB5532C)
+
+@Composable
+fun AppUi(repo: Repository, actions: Actions = Actions()) {
+    val data by repo.data.collectAsState()
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var day by remember { mutableStateOf(LocalDate.now()) }
+    val stack = remember { mutableStateListOf<Page>() }
+    val dark = isSystemInDarkTheme()
+    val colors = if (dark) darkColorScheme(primary = Color(0xFFE0855C), secondaryContainer = Color(0xFF4A3328))
+    else lightColorScheme(primary = Accent, secondaryContainer = Color(0xFFF6DDD0))
+    val save: (List<Any>) -> Unit = { repo.put(it) }
+    val nav = Nav(open = { stack.add(it) }, close = { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) })
+
+    MaterialTheme(colors) {
+        Surface(Modifier.fillMaxSize()) {
+            val top = stack.lastOrNull()
+            if (top != null) {
+                BackHandler { nav.close() }
+                Box(Modifier.systemBarsPadding().imePadding()) {
+                    when (top) {
+                        is Page.AddEntry -> EntryForm(data, top.date, top.entry, top.food, save = { save(listOf(it)); nav.close() },
+                            delete = { repo.delete(it); nav.close() }, cancel = nav.close)
+                        is Page.EditFood -> FoodForm(data, top.food, actions, save = { save(listOf(it)); nav.close() },
+                            delete = { repo.delete(it); nav.close() }, cancel = nav.close)
+                        is Page.ViewRecipe -> data.foodById[top.id]?.let { RecipeView(data, it, actions, nav) } ?: SideEffect { nav.close() }
+                        is Page.Cook -> data.foodById[top.id]?.let { CookView(data, it, top.factor, actions, nav.close) } ?: SideEffect { nav.close() }
+                    }
+                }
+            } else Scaffold(Modifier.systemBarsPadding(), bottomBar = {
+                NavigationBar {
+                    listOf("Today" to "🍽️", "Foods" to "🥕", "Weight" to "⚖️", "Exercise" to "🏃", "More" to "⚙️").forEachIndexed { i, (label, icon) ->
+                        NavigationBarItem(tab == i, { tab = i }, { Text(icon) }, label = { Text(label) })
+                    }
+                }
+            }) { pad ->
+                Box(Modifier.padding(pad).padding(horizontal = 16.dp)) {
+                    when (tab) {
+                        0 -> TodayScreen(data, day, { day = it }, save, { repo.delete(it) }, nav)
+                        1 -> FoodsScreen(data, nav)
+                        2 -> WeightScreen(data, save) { repo.delete(it) }
+                        3 -> ExerciseScreen(data, save) { repo.delete(it) }
+                        else -> MoreScreen(data, save, actions)
+                    }
+                }
+            }
+        }
+    }
+}
+
+class Nav(val open: (Page) -> Unit, val close: () -> Unit)
