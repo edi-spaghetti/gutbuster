@@ -52,7 +52,12 @@ data class Entry(
     val kcalSource: String = if (kcal == null) "pending" else "given",
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-) { val pending get() = kcal == null }
+    /** A meal of several things (a restaurant dinner, a plate): each item keeps its own kcal; [kcal] is their sum so far. */
+    val items: List<Item> = emptyList(),
+) {
+    val pending get() = kcal == null || items.any { it.kcal == null }
+    val meal get() = items.isNotEmpty()
+}
 
 data class Weight(val id: String = newId(), val date: LocalDate, val kg: Double)
 
@@ -78,6 +83,8 @@ data class Data(
     /** kcal per 100 g; null when a recipe has an ingredient without a value (or loops back on itself). */
     fun per100(f: Food): Double? = per100Cache.getOrPut(f.id) { Calc.per100(f, foodById, emptySet()) }
 
+    val foodByName: Map<String, Food> by lazy { foods.filter { !it.archived }.associateBy { it.name.trim().lowercase() } }
+
     fun dayKcal(d: LocalDate) = entriesByDate[d].orEmpty().sumOf { it.kcal ?: 0.0 }
     fun dayExercise(d: LocalDate) = exercises.filter { it.date == d }.sumOf { it.kcal ?: 0.0 }
     fun note(d: LocalDate) = dayNotes.firstOrNull { it.date == d }
@@ -94,6 +101,33 @@ data class Data(
 }
 
 object Calc {
+    /**
+     * Entries still to fill in that the foods can now answer: a weight and a food (linked, or with exactly the entry's name).
+     * The sheet did this with its lookup formula; here it happens whenever the data changes. Only fills gaps, never changes a kcal.
+     */
+    fun fillIns(data: Data): List<Entry> = data.entries.filter { it.pending }.mapNotNull { e ->
+        fun find(id: String?, name: String) = id?.let { data.foodById[it] } ?: data.foodByName[name.trim().lowercase()]
+        if (!e.meal) {
+            val f = find(e.foodId, e.name) ?: return@mapNotNull null
+            val g = e.grams ?: return@mapNotNull null
+            val p = data.per100(f) ?: return@mapNotNull null
+            e.copy(foodId = f.id, kcal = p * g / 100, kcalSource = "food")
+        } else {
+            var changed = false
+            val items = e.items.map { i ->
+                if (i.kcal != null || i.grams <= 0) return@map i
+                val f = find(i.foodId, i.name) ?: return@map i
+                val p = data.per100(f) ?: return@map i
+                changed = true
+                i.copy(foodId = f.id, kcal = p * i.grams / 100)
+            }
+            if (!changed) null else e.copy(items = items, kcal = mealKcal(items))
+        }
+    }
+
+    /** Sum of the items that have a value; null when none do yet. */
+    fun mealKcal(items: List<Item>): Double? = items.mapNotNull { it.kcal }.takeIf { it.isNotEmpty() }?.sum()
+
     const val KCAL_PER_KG = 7700.0
 
     fun per100(f: Food, byId: Map<String, Food>, seen: Set<String>): Double? {
@@ -232,3 +266,37 @@ fun num(x: Double, dp: Int = 0): String =
     if (dp == 0 || x == x.roundToInt().toDouble()) x.roundToInt().toString() else "%.${dp}f".format(x).trimEnd('0').trimEnd('.')
 
 fun kcal(x: Double?) = x?.let { "%,d".format(it.roundToInt()) } ?: "?"
+
+/**
+ * Turns a typed or spoken list into meal items: "cannellini cassoulet 227 g, sausage 57 g. cabbage 157 g" or
+ * "spicy chicken burger, large fries, 3 and 1/2 nuggets". Splits on commas, semicolons, new lines and full stops,
+ * picks out "227 g" and "450 kcal", and links each name to one of your foods when it clearly matches.
+ */
+object ListParser {
+    private val gramsRe = Regex("""(\d+(?:[.,]\d+)?)\s*(?:g|gr|grams?)\b""", RegexOption.IGNORE_CASE)
+    private val kcalRe = Regex("""(\d+(?:[.,]\d+)?)\s*(?:kcal|cal|calories)\b""", RegexOption.IGNORE_CASE)
+
+    fun parse(text: String, data: Data): List<Item> =
+        text.split(Regex("""[,;\n]|\.(?!\d)""")).map { it.trim() }.filter { it.isNotEmpty() }.map { part ->
+            val g = gramsRe.find(part)?.groupValues?.get(1)?.replace(',', '.')?.toDouble()
+            val k = kcalRe.find(part)?.groupValues?.get(1)?.replace(',', '.')?.toDouble()
+            val name = part.replace(gramsRe, " ").replace(kcalRe, " ").replace(Regex("""\s+"""), " ").trim()
+                .removeSuffix(" of").removePrefix("of ").trim().ifEmpty { "?" }
+            val f = match(name, data)
+            val per100 = f?.let { data.per100(it) }
+            Item(f?.id, f?.name ?: name, g ?: 0.0, "", k ?: if (g != null && per100 != null) per100 * g / 100 else null)
+        }
+
+    /** Exact name, then singular/plural, then the most used food whose name contains every word. */
+    fun match(name: String, data: Data): Food? {
+        val n = name.lowercase().trim()
+        if (n == "?") return null
+        data.foodByName[n]?.let { return it }
+        data.foodByName[n.removeSuffix("s")]?.let { return it }
+        data.foodByName[n + "s"]?.let { return it }
+        val words = n.split(" ").filter { it.length > 2 }
+        if (words.isEmpty()) return null
+        return data.foods.filter { f -> !f.archived && words.all { w -> f.name.lowercase().contains(w) } }
+            .maxWithOrNull(compareBy<Food> { data.usage[it.id]?.first ?: 0 }.thenByDescending { -it.name.length })
+    }
+}

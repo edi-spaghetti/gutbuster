@@ -6,6 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -85,11 +86,16 @@ fun EntryRow(e: Entry, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(e.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val sub = listOfNotNull(e.grams?.let { "${num(it, 1)} g" }, e.notes.ifBlank { null }).joinToString(" · ")
-            if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val sub = listOfNotNull(if (e.meal) e.items.joinToString(", ") { it.name } else null,
+                e.grams?.let { "${num(it, 1)} g" }, e.notes.ifBlank { null }).joinToString(" · ")
+            if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (e.pending) Text("fill in", color = Amber, fontWeight = FontWeight.SemiBold)
-        else Text(kcal(e.kcal), fontWeight = FontWeight.SemiBold)
+        when {
+            e.kcal == null -> Text("fill in", color = Amber, fontWeight = FontWeight.SemiBold)
+            e.pending -> Text("${kcal(e.kcal)} + ?", color = Amber, fontWeight = FontWeight.SemiBold)
+            else -> Text(kcal(e.kcal), fontWeight = FontWeight.SemiBold)
+        }
     }
     HorizontalDivider()
 }
@@ -149,7 +155,9 @@ fun EntryForm(data: Data, date0: LocalDate, entry: Entry?, preset: String?, save
     var kcalText by remember { mutableStateOf(entry?.takeIf { it.foodId == null }?.kcal?.let { num(it) } ?: "") }
     var notes by remember { mutableStateOf(entry?.notes ?: "") }
     var date by remember { mutableStateOf(entry?.date ?: date0) }
+    var meal by remember { mutableStateOf<String?>(if (entry?.meal == true) "" else null) }
     val f = food
+    meal?.let { list -> return MealForm(data, date0, entry, name, list, save, delete, cancel) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         FormTop(if (entry == null) "Add food" else "Edit entry", cancel)
@@ -174,7 +182,14 @@ fun EntryForm(data: Data, date0: LocalDate, entry: Entry?, preset: String?, save
                         OutlinedButton({ oneOff = true; name = query.trim() }, Modifier.fillMaxWidth()) {
                             Text(if (query.isBlank()) "One-off: type the kcal yourself" else "Log \"${query.trim()}\" as a one-off")
                         }
-                        Text("For restaurant meals and packets. Leave the kcal empty to fill it in later.",
+                        Text("For packets and quick estimates. Leave the kcal empty to fill it in later.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val isList = query.contains(',') || ListParser.parse(query, data).size > 1
+                        OutlinedButton({ if (isList) { meal = query } else { name = query.trim(); meal = "" } },
+                            Modifier.fillMaxWidth().padding(top = 8.dp).testTag("meal")) {
+                            Text(if (isList) "Log this list as one meal" else "Several things or a restaurant meal")
+                        }
+                        Text("Type a list like \"cassoulet 227 g, sausage 57 g, cabbage 157 g\", or list the dishes you had out with a guess for each.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -215,6 +230,90 @@ fun EntryForm(data: Data, date0: LocalDate, entry: Entry?, preset: String?, save
             if (entry != null && f != null && entry.kcal != null && k != null && abs(entry.kcal - k) >= 1)
                 Text("Saving updates the kcal from ${kcal(entry.kcal)} to ${kcal(k)} (the food has changed since).",
                     Modifier.padding(top = 8.dp), color = Amber, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/** One log entry made of several things: a restaurant dinner (dishes with estimates) or a plate of weighed foods. */
+@Composable
+fun MealForm(data: Data, date0: LocalDate, entry: Entry?, name0: String, list0: String, save: (Entry) -> Unit, delete: (Entry) -> Unit, cancel: () -> Unit) {
+    val start = entry?.items ?: ListParser.parse(list0, data)
+    var name by remember { mutableStateOf(entry?.name ?: name0.ifBlank { if (list0.isNotBlank()) "meal" else "" }) }
+    val items = remember { mutableStateListOf(*start.toTypedArray()) }
+    val grams = remember { mutableStateListOf(*start.map { if (it.grams > 0) num(it.grams, 1) else "" }.toTypedArray()) }
+    val kcals = remember { mutableStateListOf(*start.map { i -> if (i.foodId == null) i.kcal?.let { num(it) } ?: "" else "" }.toTypedArray()) }
+    var listText by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf(entry?.notes ?: "") }
+    var date by remember { mutableStateOf(entry?.date ?: date0) }
+    var picking by remember { mutableIntStateOf(-1) }
+
+    fun built(i: Int): Item {
+        val it = items[i]; val g = Expr.eval(grams[i]) ?: 0.0
+        val f = it.foodId?.let { id -> data.foodById[id] }
+        val k = if (f != null) data.per100(f)?.takeIf { g > 0 }?.let { p -> p * g / 100 } else Expr.eval(kcals[i])
+        return it.copy(grams = g, kcal = k)
+    }
+    fun add(list: List<Item>) { list.forEach { items += it; grams += if (it.grams > 0) num(it.grams, 1) else ""; kcals += if (it.foodId == null) it.kcal?.let { k -> num(k) } ?: "" else "" } }
+    val all = items.indices.map { built(it) }
+    val total = Calc.mealKcal(all)
+
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("mealform"), contentPadding = PaddingValues(bottom = 32.dp)) {
+        item {
+            FormTop(if (entry == null) "Add a meal" else "Edit meal", cancel)
+            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth().testTag("mealname"), label = { Text("Name (e.g. dinner at Brea)") }, singleLine = true)
+            Text("${kcal(total ?: 0.0)} kcal" + if (all.any { it.kcal == null }) " so far: ${all.count { it.kcal == null }} still to fill in" else "",
+                Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.headlineSmall,
+                color = if (all.any { it.kcal == null }) Amber else MaterialTheme.colorScheme.onSurface)
+        }
+        itemsIndexed(items) { i, it ->
+            val b = all[i]
+            Column(Modifier.padding(vertical = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).clickable { picking = i }) {
+                        Text(it.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(if (it.foodId != null) "${kcal(data.foodById[it.foodId]?.let { f -> data.per100(f) })} kcal/100g · tap to change"
+                            else "estimate · tap to link one of your foods", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton({ items.removeAt(i); grams.removeAt(i); kcals.removeAt(i); picking = -1 }) { Text("✕") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AmountField("g", grams[i], { v -> grams[i] = v }, Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    if (it.foodId == null) AmountField("kcal", kcals[i], { v -> kcals[i] = v }, Modifier.weight(1f).testTag("kcal$i"))
+                    else Text(if (b.kcal == null) "enter grams" else "${kcal(b.kcal)} kcal", Modifier.weight(1f),
+                        color = if (b.kcal == null) Amber else MaterialTheme.colorScheme.onSurface)
+                }
+                if (picking == i) FoodPicker(data, null, pick = { f -> items[i] = items[i].copy(foodId = f.id, name = f.name); kcals[i] = ""; picking = -1 },
+                    cancel = { picking = -1 }, start = it.name, extra = if (it.foodId != null) ({
+                        TextButton({ items[i] = items[i].copy(foodId = null); picking = -1 }) { Text("Make it an estimate instead") } }) else null)
+                HorizontalDivider(Modifier.padding(top = 4.dp))
+            }
+        }
+        item {
+            if (picking == -2) FoodPicker(data, null, pick = { f -> add(listOf(Item(f.id, f.name, 0.0))); picking = -1 }, cancel = { picking = -1 })
+            Row(Modifier.padding(top = 8.dp)) {
+                OutlinedButton({ picking = -2 }, Modifier.weight(1f)) { Text("＋ From my foods") }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton({ add(listOf(Item(null, "dish", 0.0))); picking = items.lastIndex }, Modifier.weight(1f)) { Text("＋ Dish (estimate)") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(listText, { listText = it }, Modifier.weight(1f).testTag("list"), label = { Text("Or type a list: rice 200 g, ribs 73 g") })
+                TextButton({ add(ListParser.parse(listText, data)); listText = "" }, enabled = listText.isNotBlank()) { Text("Add") }
+            }
+            OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), label = { Text("Note") }, singleLine = true)
+            DayBar(date, { date = it })
+            Button({
+                val base = entry ?: Entry(date = date, name = name)
+                save(base.copy(date = date, name = name.trim(), foodId = null, grams = null, gramsText = "", items = all, kcal = Calc.mealKcal(all),
+                    kcalSource = "meal", notes = notes.trim()))
+            }, Modifier.fillMaxWidth().testTag("save"), enabled = name.isNotBlank() && items.isNotEmpty()) { Text("Save") }
+            if (entry != null) Row(Modifier.padding(top = 8.dp)) {
+                if (entry.date != LocalDate.now()) OutlinedButton({ save(entry.copy(id = newId(), date = LocalDate.now(), createdAt = System.currentTimeMillis())) },
+                    Modifier.weight(1f)) { Text("Log again today") }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton({ delete(entry) }, Modifier.weight(1f)) { Text("Delete") }
+            }
         }
     }
 }

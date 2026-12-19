@@ -156,15 +156,19 @@ fun FoodForm(data: Data, food: Food, actions: Actions, save: (Food) -> Unit, del
 }
 
 @Composable
-fun FoodPicker(data: Data, exclude: String?, pick: (Food) -> Unit, cancel: () -> Unit) {
-    var q by remember { mutableStateOf("") }
+fun FoodPicker(data: Data, exclude: String?, pick: (Food) -> Unit, cancel: () -> Unit, start: String = "", extra: (@Composable () -> Unit)? = null) {
+    var q by remember { mutableStateOf(start) }
     Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Column(Modifier.padding(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(q, { q = it }, Modifier.weight(1f).testTag("pick"), label = { Text("Find ingredient or recipe") }, singleLine = true)
                 TextButton(cancel) { Text("Cancel") }
             }
-            suggestions(data, q, limit = 8).filter { it.id != exclude }.forEach { f ->
+            extra?.invoke()
+            val words = q.lowercase().split(" ").filter { it.length > 2 }
+            val found = suggestions(data, q, limit = 8).ifEmpty { if (words.isEmpty()) emptyList() else
+                data.foods.filter { f -> !f.archived && words.any { f.name.lowercase().contains(it) } }.take(8) }
+            found.filter { it.id != exclude }.forEach { f ->
                 Text((if (f.recipe) "🍲 " else "") + f.name + "  ·  ${kcal(data.per100(f))}/100g",
                     Modifier.fillMaxWidth().clickable { pick(f) }.padding(vertical = 8.dp))
             }

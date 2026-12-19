@@ -99,7 +99,7 @@ object Json {
             .put("source", x.source).put("archived", x.archived)
         is Entry -> "entry" to JSONObject().put("id", x.id).put("date", x.date.toString()).put("name", x.name).putOpt("foodId", x.foodId)
             .putOpt("grams", x.grams).put("gramsText", x.gramsText).putOpt("kcal", x.kcal).put("kcalSource", x.kcalSource)
-            .put("notes", x.notes).put("createdAt", x.createdAt)
+            .put("notes", x.notes).put("createdAt", x.createdAt).put("items", JSONArray(x.items.map { item(it) }))
         is Weight -> "weight" to JSONObject().put("id", x.id).put("date", x.date.toString()).put("kg", x.kg)
         is Exercise -> "exercise" to JSONObject().put("id", x.id).put("date", x.date.toString()).put("kind", x.kind).put("intensity", x.intensity)
             .putOpt("minutes", x.minutes).putOpt("kcal", x.kcal).putOpt("km", x.km).put("notes", x.notes)
@@ -112,8 +112,11 @@ object Json {
     fun profile(j: JSONObject) = Profile(j.dbl("heightCm"), j.date("birthDate"), j.optString("sex", "male"), j.dbl("activityFactor") ?: 1.2,
         j.optString("targetMode", "adaptive"), j.optInt("goalKcalPerDay", 0))
 
+    private fun items(j: JSONObject) =
+        j.optJSONArray("items").objs().map { Item(it.str("foodId"), it.getString("name"), it.optDouble("grams", 0.0), it.optString("gramsText"), it.dbl("kcal")) }
+
     fun food(j: JSONObject): Food {
-        val items = j.optJSONArray("items").objs().map { Item(it.str("foodId"), it.getString("name"), it.optDouble("grams", 0.0), it.optString("gramsText"), it.dbl("kcal")) }
+        val items = items(j)
         return Food(j.getString("id"), j.getString("name"), j.dbl("kcalPer100"), j.optString("notes"),
             if (j.has("recipe")) j.getBoolean("recipe") else items.isNotEmpty(), items, j.dbl("finishedWeight"),
             j.optJSONArray("steps").objs().map { s ->
@@ -125,7 +128,7 @@ object Json {
     fun entry(j: JSONObject): Entry {
         val k = j.dbl("kcal")
         return Entry(j.getString("id"), LocalDate.parse(j.getString("date")), j.getString("name"), j.str("foodId"), j.dbl("grams"), j.optString("gramsText"),
-            k, j.str("kcalSource") ?: if (k == null) "pending" else "given", j.optString("notes"), j.optLong("createdAt", 0))
+            k, j.str("kcalSource") ?: if (k == null) "pending" else "given", j.optString("notes"), j.optLong("createdAt", 0), items(j))
     }
 
     fun weight(j: JSONObject) = Weight(j.getString("id"), LocalDate.parse(j.getString("date")), j.getDouble("kg"))

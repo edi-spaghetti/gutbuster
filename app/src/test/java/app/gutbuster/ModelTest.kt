@@ -75,4 +75,33 @@ class ModelTest {
         assertEquals(70.0, t[1].second, 1e-9)
         assertEquals(70 - 0.19, t[2].second, 1e-9)   // two days' gap: 1 - 0.9^2 = 19%
     }
+
+    @Test fun entriesWithAWeightFillThemselvesInFromFoods() {
+        val milk = Food("m", "whole milk", 66.0)
+        val es = listOf(
+            Entry("a", d0, "whole milk", grams = 200.0),                 // name matches: filled
+            Entry("b", d0, "x", foodId = "m", grams = 100.0),            // linked: filled
+            Entry("c", d0, "排骨", grams = 73.0),                         // no such food yet: stays
+            Entry("d", d0, "dinner out"),                                // no weight: stays
+            Entry("e", d0, "whole milk", grams = 50.0, kcal = 10.0),     // already has kcal: never touched
+            Entry("f", d0, "plate", items = listOf(Item(null, "whole milk", 150.0), Item(null, "mystery", 20.0))))
+        val out = Calc.fillIns(Data(foods = listOf(milk), entries = es)).associateBy { it.id }
+        assertEquals(setOf("a", "b", "f"), out.keys)
+        assertEquals(132.0, out["a"]!!.kcal!!, 1e-9); assertEquals("m", out["a"]!!.foodId); assertEquals("food", out["a"]!!.kcalSource)
+        assertEquals(66.0, out["b"]!!.kcal!!, 1e-9)
+        assertEquals(99.0, out["f"]!!.kcal!!, 1e-9)
+        assertTrue(out["f"]!!.pending)                                  // the mystery item still needs a value
+    }
+
+    @Test fun typedListsBecomeMealItems() {
+        val foods = listOf(Food("c", "cabbage", 25.0), Food("s", "smoked sausage", 239.0), Food("b", "battered sausage", 320.0), Food("r", "white rice", 130.0))
+        val data = Data(foods = foods, entries = listOf(Entry(date = d0, name = "smoked sausage", foodId = "s", kcal = 1.0)))
+        val items = ListParser.parse("cannellini cassoulet 227 g, sausage 57 g. 156 g. cabbage 157g; rice 200 grams\nlarge fries 444 kcal, 3 and 1/2 chicken nuggets", data)
+        assertEquals(listOf("cannellini cassoulet", "smoked sausage", "?", "cabbage", "white rice", "large fries", "3 and 1/2 chicken nuggets"), items.map { it.name })
+        assertEquals(listOf(227.0, 57.0, 156.0, 157.0, 200.0, 0.0, 0.0), items.map { it.grams })
+        assertEquals(listOf(null, "s", null, "c", "r", null, null), items.map { it.foodId })   // "sausage" -> the one you eat most
+        assertEquals(39.25, items[3].kcal!!, 1e-9)
+        assertEquals(444.0, items[5].kcal!!, 1e-9)
+        assertEquals(2.5, ListParser.parse("oil 2.5 g", data).single().grams, 1e-9)
+    }
 }

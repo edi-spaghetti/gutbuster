@@ -138,4 +138,47 @@ class AppTest {
         compose.onNodeWithText("Save").performClick()
         assertEquals(15.0, repo.data.value.foods.single { it.name == "kimchi" }.kcalPer100!!, 0.0)
     }
+
+    @Test fun aTypedListIsLoggedAsOneMealThatOpensToItsItems() {
+        val repo = FakeRepo(sample())
+        compose.setContent { AppUi(repo) }
+        compose.onNodeWithText("＋ Add food").performClick()
+        compose.onNodeWithTag("search").performTextInput("oats 80 g, milk 200 g, steak frites 900 kcal")
+        compose.onNodeWithText("Log this list as one meal").performScrollTo().performClick()
+        compose.onNodeWithTag("mealname").performTextClearance()
+        compose.onNodeWithTag("mealname").performTextInput("dinner at Brea")
+        compose.onNodeWithText("1,332 kcal").assertExists()      // 300 + 132 + 900
+        compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("save"))
+        compose.onNodeWithTag("save").performClick()
+        val e = repo.data.value.entries.single { it.name == "dinner at Brea" }
+        assertEquals(listOf("porridge oats", "whole milk", "steak frites"), e.items.map { it.name })
+        assertEquals(1332.0, e.kcal!!, 1e-9)
+        compose.onNodeWithText("dinner at Brea").performClick()
+        compose.onNodeWithText("Edit meal").assertExists()
+        compose.onNodeWithTag("mealform").performScrollToNode(hasText("steak frites"))
+    }
+
+    @Test fun anEntryWithAWeightIsWorkedOutWhenItsFoodExists() {
+        val repo = FakeRepo(sample() + Entry(date = today, name = "kimchi", grams = 100.0))
+        compose.setContent { AppUi(repo) }
+        compose.waitForIdle()
+        assertTrue(repo.data.value.entries.single { it.name == "kimchi" }.pending)
+        repo.put(listOf(Food(name = "kimchi", kcalPer100 = 15.0)))
+        compose.waitForIdle()
+        assertEquals(15.0, repo.data.value.entries.single { it.name == "kimchi" }.kcal!!, 1e-9)
+    }
+
+    /** Developer-only: the sheet import plus the 18-19 Dec file, after the app's fill-in pass. */
+    @Test fun theLatestDaysFillInFromFoods() {
+        val a = File("../private/gutbuster-import.json"); val b = File("../private/gutbuster-2026-12-18-19.json")
+        assumeTrue(a.exists() && b.exists())
+        val repo = FakeRepo(Json.parseBackup(a.readText()).items + Json.parseBackup(b.readText()).items)
+        repo.put(Calc.fillIns(repo.data.value))
+        val d = repo.data.value
+        listOf("2026-12-17", "2026-12-18", "2026-12-19").map { LocalDate.parse(it) }.forEach { day ->
+            println("$day ${kcal(d.dayKcal(day))}: " + d.entriesByDate[day].orEmpty().joinToString { "${it.name}=${kcal(it.kcal)}${if (it.pending) "(pending)" else ""}" })
+        }
+        assertFalse(d.entries.single { it.name == "coconut water" && it.date == LocalDate.parse("2026-12-17") }.pending)
+        assertFalse(d.entries.single { it.name == "ham sandwich" && it.date == LocalDate.parse("2026-12-18") }.pending)
+    }
 }

@@ -116,6 +116,8 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
     val colors = if (dark) darkColorScheme(primary = Color(0xFFE0855C), secondaryContainer = Color(0xFF4A3328))
     else lightColorScheme(primary = Accent, secondaryContainer = Color(0xFFF6DDD0))
     val save: (List<Any>) -> Unit = { repo.put(it) }
+    // Fill in entries the foods can now answer (a weight and a matching food), as the sheet's lookup did.
+    LaunchedEffect(data) { Calc.fillIns(data).takeIf { it.isNotEmpty() }?.let { repo.put(it) } }
     val nav = Nav(open = { stack.add(it) }, close = { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) })
 
     MaterialTheme(colors) {

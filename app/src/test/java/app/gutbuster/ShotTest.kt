@@ -26,7 +26,8 @@ class ShotTest {
         val p = Json.parseBackup(f.readText())
         val dir = File("build/shots").apply { mkdirs() }
         Json.saveImages(p.images, File(dir, "img"))
-        val repo = FakeRepo(p.items)
+        val extra = File("../private/gutbuster-2026-12-18-19.json")
+        val repo = FakeRepo(p.items + if (extra.exists()) Json.parseBackup(extra.readText()).items else emptyList())
         compose.setContent { AppUi(repo, Actions(imageDir = File(dir, "img"))) }
         fun shot(n: String) {
             compose.waitForIdle()
@@ -35,6 +36,8 @@ class ShotTest {
             v.draw(android.graphics.Canvas(bmp))
             File(dir, "$n.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
+        shot("0-today19")
+        if (extra.exists()) { compose.onNodeWithText("cassoulet dinner").performClick(); shot("0-meal"); compose.onAllNodesWithText("‹ Back")[0].performClick() }
         compose.onNodeWithText("‹").performClick(); compose.onNodeWithText("‹").performClick()
         shot("1-today")
         compose.onNodeWithText("＋ Add food").performClick(); shot("2-add")
