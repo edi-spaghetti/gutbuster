@@ -96,12 +96,14 @@ class Actions(
     val restore: (File) -> Unit = {}, val backups: () -> List<File> = { emptyList() }, val backupError: () -> String = { "" },
 )
 
-/** Pages that open over the tabs. */
+/** Pages that open over the tabs. Forms keep their state (draft) on the page, so it survives a page opened on top. */
 sealed interface Page {
-    data class AddEntry(val date: LocalDate, val entry: Entry? = null, val food: String? = null) : Page
-    data class EditFood(val food: Food) : Page
-    data class ViewRecipe(val id: String) : Page
-    data class Cook(val id: String, val factor: Double) : Page
+    class Meal(val date: LocalDate, val entry: Entry? = null, val food: String? = null) : Page { var draft: MealDraft? = null }
+    /** [then] gets the saved food, e.g. to add a new ingredient to the meal or recipe that asked for it. */
+    class EditFood(val food: Food, val then: ((Food) -> Unit)? = null) : Page { var draft: FoodDraft? = null }
+    data class ViewFood(val id: String) : Page
+    data class Cook(val id: String, val factor: Double, val variation: String? = null) : Page
+    class EditVariation(val food: String, val variation: String?) : Page { var draft: VariationDraft? = null }
 }
 
 val Accent = Color(0xFFB5532C)
@@ -127,12 +129,20 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
                 BackHandler { nav.close() }
                 Box(Modifier.systemBarsPadding().imePadding()) {
                     when (top) {
-                        is Page.AddEntry -> EntryForm(data, top.date, top.entry, top.food, save = { save(listOf(it)); nav.close() },
-                            delete = { repo.delete(it); nav.close() }, cancel = nav.close)
-                        is Page.EditFood -> FoodForm(data, top.food, actions, save = { save(listOf(it)); nav.close() },
-                            delete = { repo.delete(it); nav.close() }, cancel = nav.close)
-                        is Page.ViewRecipe -> data.foodById[top.id]?.let { RecipeView(data, it, actions, nav) } ?: SideEffect { nav.close() }
-                        is Page.Cook -> data.foodById[top.id]?.let { CookView(data, it, top.factor, actions, nav.close) } ?: SideEffect { nav.close() }
+                        is Page.Meal -> MealForm(data, top, save = { save(listOf(it)); nav.close() }, delete = { repo.delete(it); nav.close() }, nav)
+                        is Page.EditFood -> FoodForm(data, top, actions, save = { fs ->
+                            save(fs); nav.close()
+                            val next = fs.firstOrNull { it.previous == top.food.id }
+                            if (next != null && stack.lastOrNull() == Page.ViewFood(top.food.id)) { nav.close(); nav.open(Page.ViewFood(next.id)) }
+                            top.then?.invoke(next ?: fs.first())
+                        }, delete = { repo.delete(it); nav.close() }, nav)
+                        is Page.ViewFood -> data.foodById[top.id]?.let { FoodView(data, it, nav) } ?: SideEffect { nav.close() }
+                        is Page.Cook -> data.foodById[top.id]?.let { CookView(data, it, top.factor, top.variation, actions, nav.close) } ?: SideEffect { nav.close() }
+                        is Page.EditVariation -> data.foodById[top.food]?.let { f -> VariationForm(data, f, top, save = { fs ->
+                            save(fs); nav.close()
+                            // a new version opens in place of the old one
+                            fs.firstOrNull { it.previous == f.id }?.let { n -> nav.close(); nav.open(Page.ViewFood(n.id)) }
+                        }, nav) } ?: SideEffect { nav.close() }
                     }
                 }
             } else Scaffold(Modifier.systemBarsPadding(), bottomBar = {

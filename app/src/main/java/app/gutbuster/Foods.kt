@@ -19,39 +19,49 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.time.LocalDate
 
+private val Filters = listOf("All" to null, "Ingredients" to Kind.INGREDIENT, "Recipes" to Kind.RECIPE, "Dishes" to Kind.DISH, "Restaurants" to Kind.RESTAURANT)
+
 @Composable
 fun FoodsScreen(data: Data, nav: Nav) {
     var q by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableIntStateOf(0) }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    val kind = Filters[filter].second
+    val words = q.trim().lowercase().split(" ").filter { it.isNotBlank() }
     val shown = data.foods.filter { f ->
-        (filter == 0 || (filter == 1) == f.recipe) && (q.isBlank() || f.name.lowercase().contains(q.trim().lowercase())) && (!f.archived || q.isNotBlank())
-    }
+        (kind == null || f.kind == kind) && words.all { (f.name + " " + f.place).lowercase().contains(it) } && (!f.archived || q.isNotBlank())
+    }.let { l -> if (kind == Kind.RESTAURANT) l.sortedWith(compareBy({ it.place.lowercase() }, { it.name.lowercase() })) else l }
     Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Search ${data.foods.size} foods") }, singleLine = true)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            listOf("All", "Recipes", "Ingredients").forEachIndexed { i, s ->
-                FilterChip(filter == i, { filter = i }, { Text(s) }, Modifier.padding(end = 6.dp))
-            }
-            Spacer(Modifier.weight(1f))
+        OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Search ${data.foods.count { !it.archived }} foods") }, singleLine = true)
+        LazyRow {
+            itemsIndexed(Filters) { i, (s, _) -> FilterChip(filter == i, { filter = i }, { Text(s) }, Modifier.padding(end = 6.dp)) }
         }
-        Row {
-            OutlinedButton({ nav.open(Page.EditFood(Food(name = q.trim()))) }, Modifier.weight(1f)) { Text("＋ Ingredient") }
-            Spacer(Modifier.width(8.dp))
-            OutlinedButton({ nav.open(Page.EditFood(Food(name = q.trim(), recipe = true))) }, Modifier.weight(1f)) { Text("＋ Recipe") }
+        if (!adding) OutlinedButton({ adding = true }, Modifier.fillMaxWidth()) { Text("＋ New") }
+        else Row {
+            listOf(Kind.INGREDIENT, Kind.RECIPE, Kind.DISH, Kind.RESTAURANT).forEach { k ->
+                OutlinedButton({ adding = false; nav.open(Page.EditFood(Food(name = q.trim(), kind = k, makes = if (k == Kind.RESTAURANT) 1.0 else null))) },
+                    Modifier.weight(1f).padding(end = 4.dp), contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text(Kind.label(k).replace("Restaurant dish", "Restaurant"), maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
         LazyColumn(Modifier.weight(1f).testTag("foods")) {
             items(shown, key = { it.id }) { f ->
-                Row(Modifier.fillMaxWidth().clickable { nav.open(if (f.recipe) Page.ViewRecipe(f.id) else Page.EditFood(f)) }.padding(vertical = 10.dp),
+                Row(Modifier.fillMaxWidth().clickable { nav.open(if (f.made) Page.ViewFood(f.id) else Page.EditFood(f)) }.padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text((if (f.recipe) "🍲 " else "") + f.name + if (f.archived) " (hidden)" else "", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val used = data.usage[f.id]?.first ?: 0
-                        val sub = listOfNotNull(if (f.recipe) "${f.items.size} ingredients" + if (f.steps.isNotEmpty()) " · ${f.steps.size} steps" else "" else null,
+                        Text(foodLabel(f) + if (f.archived) " (hidden)" else "", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val used = data.usage[f.id]?.count ?: 0
+                        val sub = listOfNotNull(
+                            if (f.made) "${f.items.size} parts" + (if (f.variations.isNotEmpty()) " · ${f.variations.size} variations" else "") +
+                                (if (f.steps.isNotEmpty()) " · ${f.steps.size} steps" else "") else null,
+                            if (f.kind == Kind.RECIPE && f.finishedWeight == null) "not weighed" else null,
                             if (used > 0) "logged $used×" else null, f.notes.ifBlank { null }).joinToString(" · ")
                         if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -66,112 +76,186 @@ fun FoodsScreen(data: Data, nav: Nav) {
     }
 }
 
-/** Where a food is used, so deleting it never silently breaks a recipe. */
-fun usedIn(data: Data, f: Food) = data.foods.filter { r -> r.id != f.id && r.items.any { it.foodId == f.id } }
+/** An editable list of components (ingredients, recipes, dishes), with amounts in grams or portions. */
+class Components(start: List<Item>) {
+    val items = mutableStateListOf(*start.toTypedArray())
+    val texts = mutableStateListOf(*start.map { it.gramsText.ifBlank { num(it.grams, 1) } }.toTypedArray())
+    var picking by mutableIntStateOf(-1)   // -1 none, -2 adding, else swapping that row
 
-@Composable
-fun FoodForm(data: Data, food: Food, actions: Actions, save: (Food) -> Unit, delete: (Food) -> Unit, cancel: () -> Unit) {
-    var name by remember { mutableStateOf(food.name) }
-    var per100 by remember { mutableStateOf(food.kcalPer100?.let { num(it, 1) } ?: "") }
-    var notes by remember { mutableStateOf(food.notes) }
-    var source by remember { mutableStateOf(food.source) }
-    val items = remember { mutableStateListOf(*food.items.toTypedArray()) }
-    val gramsText = remember { mutableStateListOf(*food.items.map { it.gramsText.ifBlank { num(it.grams, 1) } }.toTypedArray()) }
-    var finished by remember { mutableStateOf(food.finishedWeight?.let { num(it, 1) } ?: "") }
-    val steps = remember { mutableStateListOf(*food.steps.toTypedArray()) }
-    var adding by remember { mutableStateOf(false) }
-    val existing = data.foodById.containsKey(food.id)
-
-    fun build(): Food {
-        val its = items.mapIndexed { i, it -> it.copy(grams = Expr.eval(gramsText[i]) ?: it.grams, gramsText = Expr.keep(gramsText[i])) }
-        return food.copy(name = name.trim(), kcalPer100 = if (food.recipe) null else Expr.eval(per100), notes = notes.trim(), source = source.trim(),
-            items = its, finishedWeight = Expr.eval(finished), steps = steps.toList())
-    }
-    fun removeItem(i: Int) {
-        items.removeAt(i); gramsText.removeAt(i)
-        steps.indices.forEach { s -> steps[s] = steps[s].copy(items = steps[s].items.filter { it != i }.map { if (it > i) it - 1 else it }) }
-    }
-
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
-        item {
-            FormTop(when { !existing && food.recipe -> "New recipe"; !existing -> "New ingredient"; else -> "Edit" }, cancel) {
-                TextButton({ save(build()) }, enabled = name.isNotBlank() && (food.recipe || Expr.eval(per100) != null)) { Text("Save") }
-            }
-            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth().testTag("name"), label = { Text("Name") }, singleLine = true)
-            if (!food.recipe) AmountField("kcal per 100 g", per100, { per100 = it }, Modifier.fillMaxWidth().testTag("per100"))
-            OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), label = { Text("Notes (brand, shop...)") })
-        }
-        if (food.recipe) {
-            item { Text("Ingredients", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium) }
-            itemsIndexed(items) { i, it ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(it.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val k = Calc.itemKcal(it.copy(grams = Expr.eval(gramsText[i]) ?: it.grams), data.foodById)
-                        Text(if (k == null) "no kcal value" else "${kcal(k)} kcal", style = MaterialTheme.typography.bodySmall,
-                            color = if (k == null) Amber else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    AmountField("g", gramsText[i], { v -> gramsText[i] = v }, Modifier.width(120.dp))
-                    TextButton({ removeItem(i) }) { Text("✕") }
-                }
-            }
-            item {
-                if (adding) FoodPicker(data, exclude = food.id, pick = { f ->
-                    items.add(Item(f.id, f.name, 0.0)); gramsText.add(""); adding = false
-                }, cancel = { adding = false })
-                else OutlinedButton({ adding = true }, Modifier.fillMaxWidth()) { Text("＋ Add ingredient") }
-                val b = build()
-                val sum = b.items.sumOf { it.grams }
-                AmountField("Cooked weight, g (empty = ${num(sum)} g, the total)", finished, { finished = it }, Modifier.fillMaxWidth().padding(top = 8.dp))
-                val p = Calc.per100(b, data.foodById + (b.id to b), emptySet())
-                val total = Calc.recipeKcal(b, data.foodById + (b.id to b))
-                Text(if (p == null) "Incomplete: an ingredient has no kcal value" else "${kcal(total)} kcal in all · ${kcal(p)} kcal / 100 g",
-                    Modifier.padding(vertical = 8.dp), fontWeight = FontWeight.SemiBold, color = if (p == null) Amber else MaterialTheme.colorScheme.onSurface)
-                OutlinedTextField(source, { source = it }, Modifier.fillMaxWidth(), label = { Text("Source (link, book...)") }, singleLine = true)
-                Text("Steps", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
-            }
-            itemsIndexed(steps) { s, st ->
-                StepEditor(s, st, items.map { it.name }, actions,
-                    change = { steps[s] = it }, remove = { steps.removeAt(s) },
-                    up = if (s > 0) ({ val t = steps[s]; steps[s] = steps[s - 1]; steps[s - 1] = t }) else null)
-            }
-            item { OutlinedButton({ steps.add(Step("")) }, Modifier.fillMaxWidth()) { Text("＋ Add step") } }
-        }
-        item {
-            if (existing) {
-                val users = usedIn(data, food)
-                Spacer(Modifier.height(24.dp))
-                if (users.isEmpty()) OutlinedButton({ delete(food) }, Modifier.fillMaxWidth()) { Text("Delete") }
-                else {
-                    Text("Used in ${users.joinToString { it.name }}", style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton({ save(build().copy(archived = !food.archived)) }, Modifier.fillMaxWidth()) {
-                        Text(if (food.archived) "Show in search again" else "Hide from search")
-                    }
-                }
-                Text("Log entries keep their kcal whatever happens to the food.", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
+    fun add(f: Food) { items += Item(f.id, f.name, 0.0); texts += ""; picking = -1 }
+    fun removeAt(i: Int) { items.removeAt(i); texts.removeAt(i); picking = -1 }
+    fun swap(i: Int, f: Food) { items[i] = items[i].copy(foodId = f.id, name = f.name, variation = null, kcal = null); picking = -1 }
+    fun build(data: Data): List<Item> = items.mapIndexed { i, it ->
+        val f = it.foodId?.let { id -> data.foodById[id] }
+        it.copy(grams = Amount.grams(texts[i], f, it.variation) ?: it.grams, gramsText = Expr.keep(texts[i]))
     }
 }
 
 @Composable
-fun FoodPicker(data: Data, exclude: String?, pick: (Food) -> Unit, cancel: () -> Unit, start: String = "", extra: (@Composable () -> Unit)? = null) {
+fun ComponentList(data: Data, c: Components, selfId: String, nav: Nav, base: List<Item>? = null) {
+    Column {
+        c.items.forEachIndexed { i, it ->
+            val f = it.foodId?.let { id -> data.foodById[id] }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).clickable { c.picking = if (c.picking == i) -1 else i }) {
+                    Text(f?.let { x -> foodLabel(x) } ?: it.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val k = Calc.itemKcal(it.copy(grams = Amount.grams(c.texts[i], f, it.variation) ?: it.grams), data.foodById)
+                    val changed = base != null && base.none { b -> b.foodId == it.foodId && b.name == it.name && b.grams == (Amount.grams(c.texts[i], f, it.variation) ?: it.grams) }
+                    Text((if (k == null) "no kcal value" else "${kcal(k)} kcal") + (if (f == null) " · estimate" else "") + if (changed) " · changed" else "",
+                        style = MaterialTheme.typography.bodySmall, color = if (k == null || changed) Amber else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                AmountField("g", c.texts[i], { v -> c.texts[i] = v }, Modifier.width(120.dp).testTag("part$i"), " g", f, it.variation)
+                TextButton({ c.removeAt(i) }) { Text("✕") }
+            }
+            if (c.picking == i) FoodPicker(data, selfId, pick = { nf -> c.swap(i, nf) }, cancel = { c.picking = -1 }, start = "",
+                title = "Swap ${it.name} for")
+        }
+        if (c.picking == -2) FoodPicker(data, selfId, pick = { c.add(it) }, cancel = { c.picking = -1 },
+            create = { q -> nav.open(Page.EditFood(Food(name = q)) { f -> c.add(f) }) })
+        else OutlinedButton({ c.picking = -2 }, Modifier.fillMaxWidth().testTag("addpart")) { Text("＋ Add ingredient, recipe or dish") }
+        if (base != null) base.filter { b -> c.items.none { it.foodId == b.foodId && it.name == b.name } }.forEach { b ->
+            Text("Left out: ${b.name}", style = MaterialTheme.typography.bodySmall, color = Amber)
+        }
+    }
+}
+
+/** Ingredient portions typed as "1 slice = 36 g; egg = 60". */
+fun parsePortions(s: String): List<Portion>? = s.split(';', '\n').map { it.trim() }.filter { it.isNotEmpty() }.map { p ->
+    val (n, g) = p.split('=').map { it.trim() }.takeIf { it.size == 2 } ?: return null
+    Portion(n.replace(Regex("""^\d+\s*"""), "").trim().ifEmpty { return null }, Expr.eval(g.removeSuffix("g").trim()) ?: return null)
+}
+fun showPortions(l: List<Portion>) = l.joinToString("; ") { "1 ${it.name} = ${num(it.grams, 1)} g" }
+
+/** The editor's state, kept on its page so it survives opening a new ingredient on top. */
+class FoodDraft(food: Food) {
+    var kind by mutableStateOf(food.kind)
+    var name by mutableStateOf(food.name)
+    var per100 by mutableStateOf(food.kcalPer100?.let { num(it, 1) } ?: "")
+    var portions by mutableStateOf(showPortions(food.portions))
+    var notes by mutableStateOf(food.notes)
+    var source by mutableStateOf(food.source)
+    var place by mutableStateOf(food.place)
+    var finished by mutableStateOf(food.finishedWeight?.let { num(it, 1) } ?: "")
+    var makes by mutableStateOf(food.makes?.let { num(it, 2) } ?: "")
+    var stated by mutableStateOf(food.statedKcal?.let { num(it) } ?: "")
+    val parts = Components(food.items)
+    val steps = mutableStateListOf(*food.steps.toTypedArray())
+}
+
+@Composable
+fun FoodForm(data: Data, page: Page.EditFood, actions: Actions, save: (List<Food>) -> Unit, delete: (Food) -> Unit, nav: Nav) {
+    val food = page.food
+    val d = page.draft ?: FoodDraft(food).also { page.draft = it }
+    val existing = data.foodById.containsKey(food.id)
+    val made = d.kind != Kind.INGREDIENT
+
+    fun build(): Food = food.copy(kind = d.kind, name = d.name.trim(), kcalPer100 = if (made) null else Expr.eval(d.per100), notes = d.notes.trim(),
+        source = d.source.trim(), place = if (d.kind == Kind.RESTAURANT) d.place.trim() else "", portions = parsePortions(d.portions) ?: food.portions,
+        items = if (made) d.parts.build(data) else emptyList(), finishedWeight = if (made) Expr.eval(d.finished) else null,
+        makes = Expr.eval(d.makes), statedKcal = if (d.kind == Kind.RESTAURANT) Expr.eval(d.stated) else null, steps = d.steps.toList())
+    fun removeItem(i: Int) {
+        d.parts.removeAt(i)
+        d.steps.indices.forEach { s -> d.steps[s] = d.steps[s].copy(items = d.steps[s].items.filter { it != i }.map { if (it > i) it - 1 else it }) }
+    }
+    val ok = d.name.isNotBlank() && (made || Expr.eval(d.per100) != null) && parsePortions(d.portions) != null &&
+        (d.kind != Kind.RESTAURANT || d.place.isNotBlank())
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+    FormTop(if (existing) "Edit" else "New " + Kind.label(d.kind).lowercase(), nav.close) {
+        TextButton({ save(Calc.saveMade(data, build())) }, Modifier.testTag("savefood"), enabled = ok) { Text("Save") }
+    }
+    LazyColumn(Modifier.weight(1f).testTag("foodform"), contentPadding = PaddingValues(bottom = 32.dp)) {
+        item {
+            if (made) LazyRow {
+                items(Kind.made) { k -> FilterChip(d.kind == k, { d.kind = k }, { Text(Kind.label(k)) }, Modifier.padding(end = 6.dp)) }
+            }
+            OutlinedTextField(d.name, { d.name = it }, Modifier.fillMaxWidth().testTag("name"), label = { Text("Name") }, singleLine = true)
+            if (d.kind == Kind.RESTAURANT) OutlinedTextField(d.place, { d.place = it }, Modifier.fillMaxWidth().testTag("dishplace"),
+                label = { Text("Restaurant or shop") }, singleLine = true, isError = d.place.isBlank())
+            if (!made) {
+                AmountField("kcal per 100 g", d.per100, { d.per100 = it }, Modifier.fillMaxWidth().testTag("per100"))
+                OutlinedTextField(d.portions, { d.portions = it }, Modifier.fillMaxWidth(), label = { Text("Portions (1 slice = 36 g; 1 egg = 60 g)") },
+                    isError = parsePortions(d.portions) == null)
+            }
+            OutlinedTextField(d.notes, { d.notes = it }, Modifier.fillMaxWidth(), label = { Text("Notes (brand, shop...)") })
+            if (existing && made && data.inHistory(food.id)) Text("Already in your log: changing what's in it saves a new version " +
+                "(${Calc.baseName(d.name)} v${Calc.versionOf(food.name) + 1}), and past meals keep this one.",
+                Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (made) {
+            item {
+                Text(if (d.kind == Kind.RESTAURANT) "What's on the plate (your best guess)" else "Made of", Modifier.padding(top = 16.dp),
+                    style = MaterialTheme.typography.titleMedium)
+                ComponentList(data, d.parts, food.id, nav)
+                val b = build()
+                val raw = Calc.rawWeight(b)
+                val withSelf = data.foodById + (b.id to b)
+                val total = Calc.madeKcal(b, withSelf)
+                val p = Calc.per100(b, withSelf, emptySet())
+                if (d.kind != Kind.RESTAURANT) {
+                    AmountField("Weighed after cooking, g (e.g. 2350-1200 for the pot)", d.finished, { d.finished = it },
+                        Modifier.fillMaxWidth().padding(top = 8.dp).testTag("cooked"), " g")
+                    val w = b.finishedWeight
+                    Text(when {
+                        w == null -> "Not weighed: ${num(raw)} g raw, so kcal/100 g assumes no water was lost in cooking"
+                        w < raw -> "${num(raw - w)} g of water lost in cooking (${num((raw - w) * 100 / raw)}% of ${num(raw)} g raw)"
+                        else -> "${num(w - raw)} g heavier than the ${num(raw)} g raw (water taken up)"
+                    }, style = MaterialTheme.typography.bodySmall, color = if (w == null && d.kind == Kind.RECIPE) Amber else MaterialTheme.colorScheme.onSurfaceVariant)
+                    AmountField("Makes how many portions (optional)", d.makes, { d.makes = it }, Modifier.fillMaxWidth())
+                } else {
+                    AmountField("Published kcal (chains), as a check", d.stated, { d.stated = it }, Modifier.fillMaxWidth())
+                }
+                Text(if (p == null) "Incomplete: something has no kcal value" else "${kcal(total)} kcal in all · ${kcal(p)} kcal / 100 g" +
+                    (Calc.portion(b)?.let { pw -> " · ${kcal(p * pw / 100)} a portion" } ?: ""),
+                    Modifier.padding(vertical = 8.dp).testTag("madetotal"), fontWeight = FontWeight.SemiBold, color = if (p == null) Amber else MaterialTheme.colorScheme.onSurface)
+                b.statedKcal?.let { s -> if (total != null) Text("Published ${kcal(s)}: your breakdown is ${if (total >= s) "+" else "-"}${kcal(kotlin.math.abs(total - s))}",
+                    style = MaterialTheme.typography.bodySmall) }
+                OutlinedTextField(d.source, { d.source = it }, Modifier.fillMaxWidth(), label = { Text("Source (link, book, video...)") }, singleLine = true)
+                Text("Steps", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
+            }
+            itemsIndexed(d.steps) { s, st ->
+                StepEditor(s, st, d.parts.items.map { it.name }, actions,
+                    change = { d.steps[s] = it }, remove = { d.steps.removeAt(s) },
+                    up = if (s > 0) ({ val t = d.steps[s]; d.steps[s] = d.steps[s - 1]; d.steps[s - 1] = t }) else null)
+            }
+            item { OutlinedButton({ d.steps.add(Step("")) }, Modifier.fillMaxWidth()) { Text("＋ Add step") } }
+        }
+        item {
+            if (existing) {
+                val users = data.usersOf(food.id)
+                Spacer(Modifier.height(24.dp))
+                if (users.isEmpty() && food.id !in data.logged) OutlinedButton({ delete(food) }, Modifier.fillMaxWidth()) { Text("Delete") }
+                else {
+                    Text(if (users.isEmpty()) "In your log, so it can only be hidden" else "Used in ${users.joinToString { it.name }}", style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton({ save(listOf(food.copy(archived = !food.archived))) }, Modifier.fillMaxWidth()) {
+                        Text(if (food.archived) "Show in search again" else "Hide from search")
+                    }
+                }
+                Text("Logged meals keep their kcal whatever happens to the food.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }}
+}
+
+@Composable
+fun FoodPicker(data: Data, exclude: String?, pick: (Food) -> Unit, cancel: () -> Unit, start: String = "", title: String = "Find ingredient, recipe or dish",
+               create: ((String) -> Unit)? = null) {
     var q by remember { mutableStateOf(start) }
     Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Column(Modifier.padding(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(q, { q = it }, Modifier.weight(1f).testTag("pick"), label = { Text("Find ingredient or recipe") }, singleLine = true)
+                OutlinedTextField(q, { q = it }, Modifier.weight(1f).testTag("pick"), label = { Text(title) }, singleLine = true)
                 TextButton(cancel) { Text("Cancel") }
             }
-            extra?.invoke()
+            val skip = { f: Food -> exclude != null && data.contains(f, exclude) }
             val words = q.lowercase().split(" ").filter { it.length > 2 }
-            val found = suggestions(data, q, limit = 8).ifEmpty { if (words.isEmpty()) emptyList() else
-                data.foods.filter { f -> !f.archived && words.any { f.name.lowercase().contains(it) } }.take(8) }
-            found.filter { it.id != exclude }.forEach { f ->
-                Text((if (f.recipe) "🍲 " else "") + f.name + "  ·  ${kcal(data.per100(f))}/100g",
-                    Modifier.fillMaxWidth().clickable { pick(f) }.padding(vertical = 8.dp))
+            val found = suggestions(data, q, 8, skip).ifEmpty { if (words.isEmpty()) emptyList() else
+                data.foods.filter { f -> !f.archived && !skip(f) && words.any { f.name.lowercase().contains(it) } }.take(8) }
+            found.forEach { f ->
+                Text(foodLabel(f) + "  ·  ${kcal(data.per100(f))}/100g", Modifier.fillMaxWidth().clickable { pick(f) }.padding(vertical = 8.dp))
             }
+            if (create != null && q.isNotBlank()) TextButton({ create(q.trim()) }) { Text("＋ New ingredient \"${q.trim()}\"") }
         }
     }
 }
@@ -220,48 +304,93 @@ fun StepImage(name: String?, dir: File?, modifier: Modifier) {
     if (bmp != null) Image(bmp, null, modifier.clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
 }
 
+/** A recipe, dish or restaurant dish: what it's made of, its kcal, variations, steps, and what's in it down to the ingredients. */
 @Composable
-fun RecipeView(data: Data, f: Food, actions: Actions, nav: Nav) {
+fun FoodView(data: Data, f: Food, nav: Nav) {
     var factor by remember { mutableDoubleStateOf(1.0) }
     var base by remember { mutableIntStateOf(-1) }
     var have by remember { mutableStateOf("") }
-    val p = data.per100(f)
-    val total = Calc.recipeKcal(f, data.foodById)
-    val weight = Calc.recipeWeight(f)
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
+    var vid by remember { mutableStateOf<String?>(null) }
+    var raw by remember { mutableStateOf(false) }
+    val v = f.variation(vid)
+    val items = f.itemsFor(vid)
+    val p = data.per100(f, vid)
+    val total = Calc.madeKcal(f, data.foodById, variation = vid)
+    val weight = Calc.weight(f, vid)
+    val rawW = Calc.rawWeight(f, vid)
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+    FormTop(f.name, nav.close) { TextButton({ nav.open(Page.EditFood(f)) }) { Text("Edit") } }
+    LazyColumn(Modifier.weight(1f).testTag("foodview"), contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
-            FormTop(f.name, nav.close) { TextButton({ nav.open(Page.EditFood(f)) }) { Text("Edit") } }
-            Text(if (p == null) "Incomplete: an ingredient has no kcal value" else "${kcal(p)} kcal / 100 g · ${kcal(total)} kcal in ${num(weight)} g" +
-                if (f.finishedWeight != null) " cooked" else "", fontWeight = FontWeight.SemiBold, color = if (p == null) Amber else MaterialTheme.colorScheme.onSurface)
+            Text(Kind.label(f.kind) + if (f.place.isNotBlank()) " · ${f.place}" else "", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            if (f.archived) data.foodById[data.latest(f.id)]?.takeIf { it.id != f.id }?.let { n ->
+                Text("Older version, kept for past meals. Newest: ${n.name} ›", Modifier.clickable { nav.open(Page.ViewFood(n.id)) }.padding(vertical = 4.dp), color = Amber)
+            }
+            Text(if (p == null) "Incomplete: something has no kcal value" else "${kcal(p)} kcal / 100 g · ${kcal(total)} kcal in ${num(weight)} g",
+                fontWeight = FontWeight.SemiBold, color = if (p == null) Amber else MaterialTheme.colorScheme.onSurface)
+            if (f.kind != Kind.RESTAURANT) Text(when (val w = f.weighedFor(vid)) {
+                null -> "Not weighed after cooking: assumes no water lost"
+                else -> "Weighed after cooking: ${num(w)} g from ${num(rawW)} g raw" + if (w < rawW) " (${num((rawW - w) * 100 / rawW)}% water lost)" else ""
+            }, style = MaterialTheme.typography.bodySmall, color = if (f.weighedFor(vid) == null && f.kind == Kind.RECIPE) Amber else MaterialTheme.colorScheme.onSurfaceVariant)
+            Calc.portion(f, vid)?.let { pw -> if (p != null) Text("A portion: ${num(pw)} g, ${kcal(p * pw / 100)} kcal", style = MaterialTheme.typography.bodySmall) }
+            f.statedKcal?.let { s -> Text("Published: ${kcal(s)} kcal", style = MaterialTheme.typography.bodySmall) }
             if (f.notes.isNotBlank()) Text(f.notes, style = MaterialTheme.typography.bodySmall)
             if (f.source.isNotBlank()) Text("Source: ${f.source}", style = MaterialTheme.typography.bodySmall)
+            if (f.made && f.kind != Kind.RESTAURANT) {
+                Text("Variations", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge)
+                LazyRow {
+                    item { FilterChip(vid == null, { vid = null }, { Text("standard") }, Modifier.padding(end = 6.dp)) }
+                    items(f.variations) { x -> FilterChip(vid == x.id, { vid = x.id }, { Text(x.name) }, Modifier.padding(end = 6.dp)) }
+                    item { AssistChip({ nav.open(Page.EditVariation(f.id, null)) }, { Text("＋ variation") }) }
+                }
+                if (v != null) TextButton({ nav.open(Page.EditVariation(f.id, v.id)) }) { Text("Edit \"${v.name}\"") }
+            }
             Row(Modifier.padding(vertical = 8.dp)) {
-                Button({ nav.open(Page.Cook(f.id, factor)) }, Modifier.weight(1f)) { Text(if (f.steps.isEmpty()) "Cook (checklist)" else "Cook step by step") }
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton({ nav.open(Page.AddEntry(LocalDate.now(), food = f.id)) }, Modifier.weight(1f)) { Text("Log some") }
+                if (f.kind != Kind.RESTAURANT) {
+                    Button({ nav.open(Page.Cook(f.id, factor, vid)) }, Modifier.weight(1f)) { Text(if (f.steps.isEmpty()) "Cook (checklist)" else "Cook step by step") }
+                    Spacer(Modifier.width(8.dp))
+                }
+                OutlinedButton({ nav.open(Page.Meal(LocalDate.now(), food = f.id)) }, Modifier.weight(1f)) { Text("Log some") }
             }
-            Text("Scale", style = MaterialTheme.typography.titleMedium)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                listOf(0.5, 1.0, 2.0).forEach { x -> FilterChip(factor == x && base < 0, { factor = x; base = -1; have = "" }, { Text("×${num(x, 1)}") }, Modifier.padding(end = 6.dp)) }
-                if (factor != 1.0) Text("×${num(factor, 2)}", fontWeight = FontWeight.SemiBold)
+            if (f.kind != Kind.RESTAURANT) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Scale ", style = MaterialTheme.typography.titleMedium)
+                    listOf(0.5, 1.0, 2.0).forEach { x -> FilterChip(factor == x && base < 0, { factor = x; base = -1; have = "" }, { Text("×${num(x, 1)}") }, Modifier.padding(end = 6.dp)) }
+                    if (factor !in listOf(0.5, 1.0, 2.0)) Text("×${num(factor, 2)}", fontWeight = FontWeight.SemiBold)
+                }
+                Text("Or tap an ingredient to scale to the amount you have.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text("Or tap an ingredient to scale to the amount you have.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Ingredients", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+            Text(if (f.kind == Kind.RESTAURANT) "On the plate" else "Made of", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
         }
-        itemsIndexed(f.items) { i, it ->
-            Column(Modifier.fillMaxWidth().clickable { base = i; have = "" }.padding(vertical = 8.dp)) {
+        itemsIndexed(items) { i, it ->
+            val sub = it.foodId?.let { id -> data.foodById[id] }
+            val swapped = v != null && f.items.none { b -> b.foodId == it.foodId && b.grams == it.grams }
+            Column(Modifier.fillMaxWidth().clickable { if (sub?.made == true) nav.open(Page.ViewFood(sub.id)) else { base = i; have = "" } }.padding(vertical = 8.dp)) {
                 Row {
-                    Text(it.name, Modifier.weight(1f))
+                    Text((sub?.let { s -> foodLabel(s) } ?: it.name) + if (swapped) "  (changed)" else "", Modifier.weight(1f),
+                        color = if (swapped) Amber else MaterialTheme.colorScheme.onSurface)
                     Text("${num(it.grams * factor, 1)} g", fontWeight = FontWeight.SemiBold)
-                    Text("  " + kcal(Calc.itemKcal(it, data.foodById)?.times(factor)), Modifier.width(64.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    Text("  " + kcal(Calc.itemKcal(it, data.foodById)?.times(factor)), Modifier.width(64.dp), textAlign = TextAlign.End,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (base == i) AmountField("I have (g)", have, { v ->
-                    have = v
-                    Expr.eval(v)?.let { g -> if (it.grams > 0) factor = g / it.grams }
+                if (base == i) AmountField("I have (g)", have, { x ->
+                    have = x
+                    Expr.eval(x)?.let { g -> if (it.grams > 0) factor = g / it.grams }
                 }, Modifier.fillMaxWidth())
             }
             HorizontalDivider()
+        }
+        item {
+            if (v != null) f.items.filter { b -> items.none { it.foodId == b.foodId && it.name == b.name } }.forEach { b ->
+                Text("Left out: ${b.name}", style = MaterialTheme.typography.bodySmall, color = Amber)
+            }
+            TextButton({ raw = !raw }) { Text(if (raw) "Hide raw ingredients" else "All raw ingredients in 100 g") }
+            if (raw) Breakdown(data, f, 100.0, vid)
+            val users = data.usersOf(f.id)
+            if (users.isNotEmpty()) {
+                Text("Used in", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge)
+                users.forEach { u -> Text(foodLabel(u) + " ›", Modifier.fillMaxWidth().clickable { nav.open(Page.ViewFood(u.id)) }.padding(vertical = 6.dp)) }
+            }
         }
         if (f.steps.isNotEmpty()) item {
             Text("Steps", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
@@ -269,15 +398,57 @@ fun RecipeView(data: Data, f: Food, actions: Actions, nav: Nav) {
         }
     }
 }
+}
+
+/** A variation: the standard list with swaps, changed amounts, additions or removals, and its own cooked weight. */
+class VariationDraft(f: Food, v: Variation?) {
+    var name by mutableStateOf(v?.name ?: "")
+    var finished by mutableStateOf((v?.finishedWeight)?.let { num(it, 1) } ?: "")
+    val parts = Components(v?.items ?: f.items)
+}
 
 @Composable
-fun CookView(data: Data, f: Food, factor: Double, actions: Actions, close: () -> Unit) {
+fun VariationForm(data: Data, f: Food, page: Page.EditVariation, save: (List<Food>) -> Unit, nav: Nav) {
+    val v = f.variation(page.variation)
+    val d = page.draft ?: VariationDraft(f, v).also { page.draft = it }
+    fun built() = Variation(v?.id ?: newId(), d.name.trim(), d.parts.build(data), Expr.eval(d.finished))
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+    FormTop(if (v == null) "New variation" else "Edit variation", nav.close) {
+        TextButton({
+            val vs = if (v == null) f.variations + built() else f.variations.map { if (it.id == v.id) built() else it }
+            save(Calc.saveMade(data, f.copy(variations = vs)))
+        }, Modifier.testTag("savevariation"), enabled = d.name.isNotBlank()) { Text("Save") }
+    }
+    LazyColumn(Modifier.weight(1f).testTag("variationform"), contentPadding = PaddingValues(bottom = 32.dp)) {
+        item {
+            Text("${f.name}, made differently. Swap, change or remove parts below; the standard recipe stays as it is.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(d.name, { d.name = it }, Modifier.fillMaxWidth().testTag("varname"), label = { Text("Name (e.g. with butter)") }, singleLine = true)
+            Text("Tap a part to swap it", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge)
+            ComponentList(data, d.parts, f.id, nav, base = f.items)
+            AmountField("Weighed after cooking, g (empty = as the standard: ${f.finishedWeight?.let { num(it) } ?: "not weighed"})", d.finished, { d.finished = it },
+                Modifier.fillMaxWidth().padding(top = 8.dp), " g")
+            val b = f.copy(variations = listOf(built()))
+            val p = Calc.per100(b, data.foodById, emptySet(), b.variations[0].id)
+            Text(if (p == null) "Incomplete" else "${kcal(p)} kcal / 100 g (standard ${kcal(data.per100(f))})", Modifier.padding(vertical = 8.dp),
+                fontWeight = FontWeight.SemiBold)
+            if (v != null) OutlinedButton({ save(Calc.saveMade(data, f.copy(variations = f.variations.filter { it.id != v.id }))) }, Modifier.fillMaxWidth()) {
+                Text("Delete this variation")
+            }
+        }
+    }
+}
+}
+
+@Composable
+fun CookView(data: Data, f: Food, factor: Double, variation: String?, actions: Actions, close: () -> Unit) {
     val done = remember { mutableStateListOf<Int>() }
+    val items = f.itemsFor(variation)
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
-        item { FormTop(f.name + if (factor != 1.0) " ×${num(factor, 2)}" else "", close) }
+        item { FormTop(f.name + (f.variation(variation)?.let { " (${it.name})" } ?: "") + if (factor != 1.0) " ×${num(factor, 2)}" else "", close) }
         if (f.steps.isEmpty()) {
             item { Text("No steps yet: edit the recipe to add them. Ingredients:", Modifier.padding(vertical = 8.dp)) }
-            itemsIndexed(f.items) { i, it ->
+            itemsIndexed(items) { i, it ->
                 Row(Modifier.fillMaxWidth().clickable { if (i in done) done.remove(i) else done.add(i) }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(i in done, null)
                     Text("${it.name}  ${num(it.grams * factor, 1)} g")
@@ -296,7 +467,7 @@ fun CookView(data: Data, f: Food, factor: Double, actions: Actions, close: () ->
                             Text(s.text, style = MaterialTheme.typography.bodyLarge,
                                 color = if (isDone) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
                         }
-                        val its = s.items.mapNotNull { f.items.getOrNull(it) }
+                        val its = s.items.mapNotNull { items.getOrNull(it) }
                         if (its.isNotEmpty()) LazyRow(Modifier.padding(top = 8.dp)) {
                             items(its) { it ->
                                 AssistChip({}, { Text("${it.name} ${num(it.grams * factor, 1)} g") }, Modifier.padding(end = 6.dp))

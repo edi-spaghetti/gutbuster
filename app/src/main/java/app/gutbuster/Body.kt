@@ -199,7 +199,7 @@ fun MoreScreen(data: Data, save: (List<Any>) -> Unit, actions: Actions) {
             Button({ save(listOf(p)) }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = changed) { Text(if (changed) "Save profile" else "Saved") }
 
             Text("Your data", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleLarge)
-            Text("${data.entries.size} log entries · ${data.foods.count { !it.recipe }} ingredients · ${data.foods.count { it.recipe }} recipes · " +
+            Text("${data.entries.size} logs · " + Kind.made.plus(Kind.INGREDIENT).joinToString(" · ") { k -> "${data.foods.count { it.kind == k && !it.archived }} ${Kind.label(k).lowercase()}s" } + " · " +
                 "${data.weights.size} weigh-ins · ${data.exercises.size} exercise sessions", style = MaterialTheme.typography.bodySmall)
             Text("Everything lives only on this phone. Save a backup somewhere safe (Drive, email to yourself) now and then.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

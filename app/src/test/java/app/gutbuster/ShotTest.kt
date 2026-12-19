@@ -37,18 +37,22 @@ class ShotTest {
             File(dir, "$n.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
         shot("0-today19")
-        if (extra.exists()) { compose.onNodeWithText("cassoulet dinner").performClick(); shot("0-meal"); compose.onAllNodesWithText("‹ Back")[0].performClick() }
-        compose.onNodeWithText("‹").performClick(); compose.onNodeWithText("‹").performClick()
+        if (extra.exists()) { compose.onNodeWithText("cassoulet dinner").tap(); compose.onNodeWithText("cannelini beans", substring = true).tap(); shot("0-meal"); compose.onAllNodesWithText("‹ Back")[0].tap() }
+        compose.onNodeWithText("‹").tap(); compose.onNodeWithText("‹").tap()
         shot("1-today")
-        compose.onNodeWithText("＋ Add food").performClick(); shot("2-add")
+        compose.onNodeWithText("＋ Log food").tap(); shot("2-add")
         compose.onNodeWithTag("search").performTextInput("chick"); shot("3-search")
-        compose.onAllNodesWithText("‹ Back")[0].performClick()
-        compose.onNodeWithText("Foods").performClick(); shot("4-foods")
+        compose.onNodeWithTag("search").performTextClearance()
+        compose.onNodeWithTag("search").performTextInput("I had 300g of roasted cabbage cassoulet (Byron Talbott) for dinner")
+        compose.onNodeWithTag("addlist").tap()
+        compose.onNodeWithText("roasted cabbage cassoulet", substring = true).tap(); shot("3b-breakdown")
+        compose.onAllNodesWithText("‹ Back")[0].tap()
+        compose.onNodeWithText("Foods").tap(); shot("4-foods")
         compose.onNodeWithTag("foods").performScrollToNode(hasText("🍲 roasted cabbage cassoulet (Byron Talbott)"))
-        compose.onNodeWithText("🍲 roasted cabbage cassoulet (Byron Talbott)").performClick(); shot("5-recipe")
-        compose.onNodeWithText("Cook step by step").performClick(); shot("6-cook")
-        compose.onAllNodesWithText("‹ Back")[0].performClick(); compose.onAllNodesWithText("‹ Back")[0].performClick()
-        compose.onNodeWithText("Weight").performClick(); shot("7-weight")
-        compose.onNodeWithText("More").performClick(); shot("8-more")
+        compose.onNodeWithText("🍲 roasted cabbage cassoulet (Byron Talbott)").tap(); shot("5-recipe")
+        compose.onNodeWithText("Cook step by step").tap(); shot("6-cook")
+        compose.onAllNodesWithText("‹ Back")[0].tap(); compose.onAllNodesWithText("‹ Back")[0].tap()
+        compose.onNodeWithText("Weight").tap(); shot("7-weight")
+        compose.onNodeWithText("More").tap(); shot("8-more")
     }
 }

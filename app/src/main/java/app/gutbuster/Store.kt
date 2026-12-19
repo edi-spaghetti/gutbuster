@@ -94,12 +94,14 @@ object Json {
         is Profile -> "profile" to JSONObject().put("id", x.id).putOpt("heightCm", x.heightCm).putOpt("birthDate", x.birthDate?.toString())
             .put("sex", x.sex).put("activityFactor", x.activityFactor).put("targetMode", x.targetMode).put("goalKcalPerDay", x.goalKcalPerDay)
         is Food -> "food" to JSONObject().put("id", x.id).put("name", x.name).putOpt("kcalPer100", x.kcalPer100).put("notes", x.notes)
-            .put("recipe", x.recipe).put("items", JSONArray(x.items.map { item(it) })).putOpt("finishedWeight", x.finishedWeight)
+            .put("kind", x.kind).put("recipe", x.made).put("items", items(x.items)).putOpt("finishedWeight", x.finishedWeight)
             .put("steps", JSONArray(x.steps.map { s -> JSONObject().put("text", s.text).put("items", JSONArray(s.items)).putOpt("image", s.image) }))
-            .put("source", x.source).put("archived", x.archived)
-        is Entry -> "entry" to JSONObject().put("id", x.id).put("date", x.date.toString()).put("name", x.name).putOpt("foodId", x.foodId)
-            .putOpt("grams", x.grams).put("gramsText", x.gramsText).putOpt("kcal", x.kcal).put("kcalSource", x.kcalSource)
-            .put("notes", x.notes).put("createdAt", x.createdAt).put("items", JSONArray(x.items.map { item(it) }))
+            .put("source", x.source).put("archived", x.archived).putOpt("makes", x.makes)
+            .put("portions", JSONArray(x.portions.map { JSONObject().put("name", it.name).put("grams", it.grams) }))
+            .put("variations", JSONArray(x.variations.map { v -> JSONObject().put("id", v.id).put("name", v.name).put("items", items(v.items)).putOpt("finishedWeight", v.finishedWeight) }))
+            .put("place", x.place).putOpt("statedKcal", x.statedKcal).putOpt("previous", x.previous)
+        is Entry -> "entry" to JSONObject().put("id", x.id).put("date", x.date.toString()).put("name", x.name).put("label", x.label).put("place", x.place)
+            .put("notes", x.notes).put("createdAt", x.createdAt).put("items", items(x.items))
         is Weight -> "weight" to JSONObject().put("id", x.id).put("date", x.date.toString()).put("kg", x.kg)
         is Exercise -> "exercise" to JSONObject().put("id", x.id).put("date", x.date.toString()).put("kind", x.kind).put("intensity", x.intensity)
             .putOpt("minutes", x.minutes).putOpt("kcal", x.kcal).putOpt("km", x.km).put("notes", x.notes)
@@ -107,28 +109,40 @@ object Json {
         else -> error("Unknown record")
     }
 
-    private fun item(i: Item) = JSONObject().putOpt("foodId", i.foodId).put("name", i.name).put("grams", i.grams).put("gramsText", i.gramsText).putOpt("kcal", i.kcal)
+    private fun item(i: Item) = JSONObject().putOpt("foodId", i.foodId).put("name", i.name).put("grams", i.grams).put("gramsText", i.gramsText)
+        .putOpt("kcal", i.kcal).putOpt("variation", i.variation)
+    private fun items(l: List<Item>) = JSONArray(l.map { item(it) })
 
     fun profile(j: JSONObject) = Profile(j.dbl("heightCm"), j.date("birthDate"), j.optString("sex", "male"), j.dbl("activityFactor") ?: 1.2,
         j.optString("targetMode", "adaptive"), j.optInt("goalKcalPerDay", 0))
 
-    private fun items(j: JSONObject) =
-        j.optJSONArray("items").objs().map { Item(it.str("foodId"), it.getString("name"), it.optDouble("grams", 0.0), it.optString("gramsText"), it.dbl("kcal")) }
+    private fun items(a: JSONArray?) =
+        a.objs().map { Item(it.str("foodId"), it.getString("name"), it.optDouble("grams", 0.0), it.optString("gramsText"), it.dbl("kcal"), it.str("variation")) }
 
     fun food(j: JSONObject): Food {
-        val items = items(j)
-        return Food(j.getString("id"), j.getString("name"), j.dbl("kcalPer100"), j.optString("notes"),
-            if (j.has("recipe")) j.getBoolean("recipe") else items.isNotEmpty(), items, j.dbl("finishedWeight"),
+        val items = items(j.optJSONArray("items"))
+        // v0.1-0.2 files have only "recipe": true/false
+        val kind = j.str("kind") ?: if ((if (j.has("recipe")) j.getBoolean("recipe") else items.isNotEmpty())) Kind.RECIPE else Kind.INGREDIENT
+        return Food(j.getString("id"), j.getString("name"), j.dbl("kcalPer100"), j.optString("notes"), kind, items, j.dbl("finishedWeight"),
             j.optJSONArray("steps").objs().map { s ->
                 val ix = s.optJSONArray("items"); Step(s.optString("text"), if (ix == null) emptyList() else (0 until ix.length()).map { ix.getInt(it) }, s.str("image"))
             },
-            j.optString("source"), j.optBoolean("archived"))
+            j.optString("source"), j.optBoolean("archived"), j.dbl("makes"),
+            j.optJSONArray("portions").objs().map { Portion(it.getString("name"), it.getDouble("grams")) },
+            j.optJSONArray("variations").objs().map { Variation(it.getString("id"), it.getString("name"), items(it.optJSONArray("items")), it.dbl("finishedWeight")) },
+            j.optString("place"), j.dbl("statedKcal"), j.str("previous"))
     }
 
+    /** v0.1-0.2 entries were either one food (foodId, grams, kcal) or a meal (items); both become a meal of items. */
     fun entry(j: JSONObject): Entry {
-        val k = j.dbl("kcal")
-        return Entry(j.getString("id"), LocalDate.parse(j.getString("date")), j.getString("name"), j.str("foodId"), j.dbl("grams"), j.optString("gramsText"),
-            k, j.str("kcalSource") ?: if (k == null) "pending" else "given", j.optString("notes"), j.optLong("createdAt", 0), items(j))
+        val date = LocalDate.parse(j.getString("date"))
+        var items = items(j.optJSONArray("items"))
+        var name = j.optString("name")
+        if (items.isEmpty() && !j.has("label")) {
+            items = listOf(Item(j.str("foodId"), name, j.dbl("grams") ?: 0.0, j.optString("gramsText"), j.dbl("kcal")))
+            name = ""
+        }
+        return Entry(j.getString("id"), date, items, name, j.optString("label"), j.optString("place"), j.optString("notes"), j.optLong("createdAt", 0))
     }
 
     fun weight(j: JSONObject) = Weight(j.getString("id"), LocalDate.parse(j.getString("date")), j.getDouble("kg"))
@@ -154,7 +168,7 @@ object Json {
     }
 
     fun backup(d: Data, images: File?): String {
-        val o = JSONObject().put("format", FORMAT).put("version", 1)
+        val o = JSONObject().put("format", FORMAT).put("version", 2)
         KEYS.values.forEach { o.put(it, JSONArray()) }
         val all: List<Any> = listOfNotNull(d.profile) + d.foods + d.entries + d.weights + d.exercises + d.dayNotes
         all.forEach { val (k, j) = encode(it); o.getJSONArray(KEYS.getValue(k)).put(j) }
@@ -204,10 +218,12 @@ object Json {
 object Csv {
     private fun q(s: String) = if (s.any { it in ",\"\n\r" }) "\"" + s.replace("\"", "\"\"") + "\"" else s
     fun export(d: Data): String {
-        val sb = StringBuilder("date,what,grams,kcal,kcal_source,food,notes\r\n")
+        val sb = StringBuilder("date,meal,label,place,what,grams,kcal,food,notes\r\n")
         d.entries.sortedWith(compareBy<Entry> { it.date }.thenBy { it.createdAt }).forEach { e ->
-            sb.append(listOf(e.date.toString(), e.name, e.grams?.let { num(it, 1) } ?: "", e.kcal?.let { num(it) } ?: "", e.kcalSource,
-                e.foodId?.let { d.foodById[it]?.name } ?: "", e.notes).joinToString(",") { q(it) }).append("\r\n")
+            e.items.forEach { i ->
+                sb.append(listOf(e.date.toString(), e.name, e.label, e.place, i.name, if (i.grams != 0.0) num(i.grams, 1) else "", i.kcal?.let { num(it) } ?: "",
+                    i.foodId?.let { d.foodById[it]?.name } ?: "estimate", e.notes).joinToString(",") { q(it) }).append("\r\n")
+            }
         }
         return sb.toString()
     }
