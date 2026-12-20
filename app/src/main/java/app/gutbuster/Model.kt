@@ -112,8 +112,15 @@ data class Food(
     val role: String = "",
     /** Recipes: the ratio it follows. */
     val ratio: String? = null,
+    /** Ingredients: a named product (Tyrrell's, Jason's) has its brand; produce (apples, whole milk) has none. */
+    val brand: String = "",
+    val barcode: String = "",
+    /** Per 100 g, from the label or Open Food Facts: protein, fat, saturates, carbs, sugars, fibre, salt. */
+    val nutrients: Map<String, Double> = emptyMap(),
 ) {
     val made get() = kind != Kind.INGREDIENT
+    /** A named product rather than generic produce. */
+    val product get() = kind == Kind.INGREDIENT && brand.isNotBlank()
     fun variation(id: String?) = id?.let { v -> variations.firstOrNull { it.id == v } }
     fun itemsFor(v: String?) = variation(v)?.items ?: items
     fun weighedFor(v: String?) = variation(v)?.finishedWeight ?: finishedWeight
@@ -154,6 +161,17 @@ data class Exercise(
     val minutes: Double? = null, val kcal: Double? = null, val km: Double? = null, val notes: String = "",
 )
 
+/**
+ * A restaurant, cafe, shop or someone's house that meals and restaurant dishes are from. Meals and dishes refer to it
+ * by [name]; [mapsUrl] ties it to one place on Google Maps (shared from the Maps app), [mapsName] is what Maps calls it.
+ */
+data class Place(
+    val id: String = newId(), val name: String, val address: String = "", val mapsUrl: String = "", val mapsName: String = "",
+    val notes: String = "",
+) {
+    val linked get() = mapsUrl.isNotBlank()
+}
+
 data class DayNote(val id: String = newId(), val date: LocalDate, val text: String)
 
 data class Use(val count: Int, val item: Item, val at: Long)
@@ -166,7 +184,10 @@ data class Data(
     val exercises: List<Exercise> = emptyList(),
     val dayNotes: List<DayNote> = emptyList(),
     val ratios: List<Ratio> = emptyList(),
+    val places: List<Place> = emptyList(),
 ) {
+    val placeByName: Map<String, Place> by lazy { places.associateBy { it.name.trim().lowercase() } }
+    fun place(name: String): Place? = placeByName[name.trim().lowercase()]
     val ratioById: Map<String, Ratio> by lazy { ratios.associateBy { it.id } }
     /** Every role any ratio uses, in a sensible order. */
     val roles: List<String> by lazy { ratios.flatMap { it.roles }.distinct() }
@@ -204,10 +225,16 @@ data class Data(
         m
     }
 
-    /** Places you have restaurant dishes from, most used first. */
-    val places: List<String> by lazy {
-        foods.filter { it.kind == Kind.RESTAURANT && !it.archived && it.place.isNotBlank() }.groupBy { it.place.trim() }
-            .entries.sortedByDescending { (_, fs) -> fs.sumOf { usage[it.id]?.count ?: 0 } }.map { it.key }
+    /** How many meals were at each place (by lower-case name). */
+    val visits: Map<String, Int> by lazy { entries.filter { it.place.isNotBlank() }.groupingBy { it.place.trim().lowercase() }.eachCount() }
+
+    /** Every place name: saved places, and places named on restaurant dishes and meals; most visited first. */
+    val placeNames: List<String> by lazy {
+        val names = LinkedHashMap<String, String>()
+        (places.map { it.name } + foods.filter { it.kind == Kind.RESTAURANT && !it.archived }.map { it.place } + entries.map { it.place })
+            .map { it.trim() }.filter { it.isNotEmpty() }.forEach { names.putIfAbsent(it.lowercase(), it) }
+        names.entries.sortedWith(compareByDescending<Map.Entry<String, String>> { visits[it.key] ?: 0 }
+            .thenByDescending { k -> foods.count { it.kind == Kind.RESTAURANT && it.place.trim().lowercase() == k.key } }).map { it.value }
     }
 
     /** Foods that use [id] directly (in the standard list or a variation). */
@@ -542,7 +569,7 @@ object ListParser {
         data.foodByName[n]?.let { return it }
         data.foodByName[n.removeSuffix("s")]?.let { return it }
         data.foodByName[n + "s"]?.let { return it }
-        val words = n.split(" ").filter { it.length > 2 }
+        val words = Search.words(n).filter { it.length > 2 }
         if (words.isEmpty()) return null
         return data.foods.filter { f -> !f.archived && words.all { w -> Search.key(f.name).contains(w) } }
             .maxWithOrNull(compareBy<Food> { data.usage[it.id]?.count ?: 0 }.thenByDescending { -it.name.length })

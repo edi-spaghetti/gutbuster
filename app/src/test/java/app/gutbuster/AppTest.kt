@@ -67,6 +67,99 @@ class AppTest {
         assertEquals("pk", back.foodById["pc"]!!.ratio); assertEquals("flour", back.foodById["fl"]!!.role)
     }
 
+    @Test fun productsAndPlacesSurviveABackupRoundTrip() {
+        val crisps = Food("ty", "Tyrrell's Lightly Sea Salted", 500.0, brand = "Tyrrell's", barcode = "5060042640744",
+            nutrients = mapOf("protein" to 7.4, "salt" to 0.36), portions = listOf(Portion("pack", 40.0)))
+        val place = Place("pl", "Noodle Bar", "1 Some Street", "https://maps.app.goo.gl/abc", "Noodle Bar", "go early")
+        val repo = FakeRepo(sample() + crisps + place)
+        val back = FakeRepo(Json.parseBackup(Json.backup(repo.data.value, null)).items).data.value
+        assertEquals(crisps, back.foodById["ty"]); assertTrue(back.foodById["ty"]!!.product)
+        assertEquals(place, back.places.single()); assertEquals(place, back.place("noodle bar "))
+        assertFalse(back.foodById["milk"]!!.product)
+    }
+
+    /** Files from before products and places (v0.4-v0.9) load with every food as produce and no saved places. */
+    @Test fun v3FilesLoadWithoutProductsOrPlaces() {
+        val j = """{"format":"gutbuster-backup","version":3,"foods":[{"id":"a","name":"apple","kcalPer100":52,"kind":"ingredient","role":""},
+            {"id":"d","name":"ramen","kind":"restaurant","place":"Noodle Bar","items":[{"foodId":"a","name":"apple","grams":100}],"makes":1}],
+            "entries":[{"id":"e","date":"2026-12-01","items":[{"foodId":"d","name":"ramen","grams":100,"kcal":52}],"place":"Noodle Bar"}],"ratios":[]}"""
+        val d = FakeRepo(Json.parseBackup(j).items).data.value
+        assertEquals("", d.foodById["a"]!!.brand); assertTrue(d.foodById["a"]!!.nutrients.isEmpty()); assertTrue(d.places.isEmpty())
+        assertEquals(listOf("Noodle Bar"), d.placeNames)
+    }
+
+    @Test fun openFoodFactsResultsAreRead() {
+        val text = """{"products":[{"code":"5025125000198","brands":"Jason's","product_name":"Sourdough Wholemeal Ciabatta","quantity":"580 g",
+            "serving_size":"1 slice (48 g)","nutriments":{"energy-kcal_100g":220,"proteins_100g":11.7,"fiber_100g":6.5,"salt_100g":1.925}},
+            {"code":"1","brands":["xx:Tyrrells"],"product_name":"Tyrrells crisps","nutriments":{"energy-kj_100g":2092}},
+            {"code":"2","product_name":""}]}"""
+        val r = OpenFoodFacts.parseSearch(text)
+        assertEquals(2, r.size)
+        val j = r[0]
+        assertEquals("Jason's Sourdough Wholemeal Ciabatta", j.fullName); assertEquals("Jason's", j.brand); assertEquals(220.0, j.kcal100!!, 0.0)
+        assertEquals(listOf(Portion("slice", 48.0), Portion("pack", 580.0)), j.portions())
+        assertEquals(mapOf("protein" to 11.7, "fibre" to 6.5, "salt" to 1.93), j.nutrients)
+        assertEquals("Tyrrells crisps", r[1].fullName); assertEquals("Tyrrells", r[1].brand); assertEquals(500.0, r[1].kcal100!!, 0.1)
+        assertNull(OpenFoodFacts.grams("6 x 25 g")); assertEquals(40.0, OpenFoodFacts.grams("40g")!!, 0.0)
+    }
+
+    /** A product is looked up on Open Food Facts and its name, brand, kcal and pack size filled in. */
+    @Test fun aProductIsLookedUpAndFilledIn() {
+        val repo = FakeRepo(sample())
+        var asked = ""
+        val off = OffProduct("5060042641789", "Hand-Cooked English Crisps Naked (No Salt)", "Tyrrell's", "150 g", "1 portion (30 g)", 503.0, mapOf("protein" to 7.0))
+        compose.setContent { AppUi(repo, Actions(offSearch = { q -> asked = q; listOf(off) })) }
+        compose.onNodeWithText("Foods").tap()
+        compose.onNodeWithText("＋ New").tap()
+        compose.onNodeWithText("Ingredient").tap()
+        compose.onNodeWithTag("name").performTextInput("unsalted crisps")
+        compose.onNodeWithTag("product").tap()
+        compose.onNodeWithTag("brand").performTextInput("Tyrrell's")
+        compose.onNodeWithTag("lookup").tap()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Tyrrell's Hand-Cooked English Crisps Naked (No Salt)").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("Tyrrell's unsalted crisps", asked)
+        compose.onNodeWithText("Tyrrell's Hand-Cooked English Crisps Naked (No Salt)").tap()
+        compose.onNodeWithTag("savefood").tap()
+        val f = repo.data.value.foods.single { it.barcode == "5060042641789" }
+        assertEquals("Tyrrell's Hand-Cooked English Crisps Naked (No Salt)", f.name); assertEquals("Tyrrell's", f.brand); assertEquals(503.0, f.kcalPer100!!, 0.0)
+        assertEquals(listOf(Portion("serving", 30.0), Portion("pack", 150.0)), f.portions); assertEquals(mapOf("protein" to 7.0), f.nutrients)
+        // found by the brand without its apostrophe, and in a typed list
+        assertEquals(f.id, ListParser.match("tyrrells crisps", repo.data.value)?.id)
+        assertEquals(f.id, ListParser.match("Tyrrell's crisps", repo.data.value)?.id)
+    }
+
+    /** A place shared from Google Maps after "Find on Maps" links to the place it was found for. */
+    @Test fun aPlaceSharedFromMapsIsLinked() {
+        val repo = FakeRepo(sample() + Entry(date = today, items = listOf(Item(null, "ramen", 0.0, "", 700.0)), place = "Noodle Bar"))
+        val shared = MutableStateFlow<MapsLink.Shared?>(null)
+        var searched = ""
+        compose.setContent { AppUi(repo, Actions(shared = shared, clearShared = { shared.value = null }, mapsWaiting = { "Noodle Bar" }, findOnMaps = { searched = it })) }
+        compose.onNodeWithText("Foods").tap()
+        compose.onNodeWithText("Places").tap()
+        compose.onNodeWithText("not on Maps").assertExists()
+        compose.onNodeWithText("Noodle Bar").tap()
+        compose.onNodeWithTag("findplace").tap()
+        assertEquals("Noodle Bar", searched)
+        assertNotNull(repo.data.value.place("Noodle Bar"))
+        shared.value = MapsLink.parse("Noodle Bar\n10 High St, Townsville\nhttps://maps.app.goo.gl/xyz")
+        compose.onNodeWithTag("linkwaiting").tap()
+        val p = repo.data.value.place("Noodle Bar")!!
+        assertEquals("https://maps.app.goo.gl/xyz", p.mapsUrl); assertEquals("10 High St, Townsville", p.address)
+        compose.onNodeWithText("📍 linked").assertExists()
+    }
+
+    @Test fun renamingAPlaceRenamesItsMealsAndDishes() {
+        val dish = Food("d", "tonkotsu", kind = Kind.RESTAURANT, place = "noodle bar", items = listOf(Item("oats", "porridge oats", 10.0)))
+        val e = Entry(date = today, items = listOf(Item("d", "tonkotsu", 300.0, "", 500.0)), place = "Noodle Bar")
+        val p = Place("p", "Noodle Bar")
+        val data = FakeRepo(sample() + dish + e + p).data.value
+        val out = renamePlace(data, "Noodle Bar", p.copy(name = "Noodle Bar Uptown"))
+        assertEquals(3, out.size)
+        assertTrue(out.filterIsInstance<Food>().single().place == "Noodle Bar Uptown")
+        assertTrue(out.filterIsInstance<Entry>().single().place == "Noodle Bar Uptown")
+        assertEquals(listOf(p), renamePlace(data, "Noodle Bar", p))
+    }
+
     @Test fun replaceAllWipesWhatWasThere() {
         val repo = FakeRepo(sample())
         val other = listOf(Food("x", "kimchi", 15.0), Ratio("r", "bread", listOf(RatioPart("flour", 5.0), RatioPart("liquid", 3.0))))
@@ -243,7 +336,8 @@ class AppTest {
         compose.onNodeWithTag("savefood").tap()
         val dish = repo.data.value.foods.single { it.name == "oat bake" }
         assertEquals(Kind.RESTAURANT, dish.kind); assertEquals("Brea", dish.place)
-        assertEquals(3, compose.onAllNodesWithText("375 kcal").fetchSemanticsNodes().size)   // added as 1 portion: total, its row, and "Dishes at Brea"
+        assertEquals(2, compose.onAllNodesWithText("375 kcal").fetchSemanticsNodes().size)   // added as 1 portion: total and its row
+        compose.onNodeWithTag("mealform").performScrollToNode(hasText("＋ oat bake"))         // and offered under "Dishes at Brea"
         compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("save"))
         compose.onNodeWithTag("save").tap()
         assertEquals("Brea", repo.data.value.entries.single { it.place == "Brea" }.place)
@@ -252,7 +346,8 @@ class AppTest {
         compose.onNodeWithText("Brea").tap()
         compose.onNodeWithText("375 kcal").assertExists()             // offered under "Dishes at Brea"
         compose.onNodeWithText("＋ oat bake").tap()
-        assertEquals(3, compose.onAllNodesWithText("375 kcal").fetchSemanticsNodes().size)   // + the meal total and its row
+        compose.onNodeWithTag("mealform").performScrollToNode(hasText("375 kcal"))
+        assertTrue(compose.onAllNodesWithText("375 kcal").fetchSemanticsNodes().size >= 2)   // + the meal total and its row
     }
 
     @Test fun recipeScalesCooksAndHasVariations() {

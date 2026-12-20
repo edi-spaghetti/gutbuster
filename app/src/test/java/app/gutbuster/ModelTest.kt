@@ -246,4 +246,22 @@ class UpdatesTest {
         assertEquals(app.common.updater.Release(7, "0.7", "Gutbuster-v0.7.apk", "abc123", "New things"), r)
         assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", app.common.updater.Updater.sha256("abc".toByteArray()))
     }
+
+    @Test fun mapsSharesAreRead() {
+        val a = MapsLink.parse("Noodle Bar\n10 High St, Townsville T1 1AA\nhttps://maps.app.goo.gl/AbC123")!!
+        assertEquals(MapsLink.Shared("Noodle Bar", "10 High St, Townsville T1 1AA", "https://maps.app.goo.gl/AbC123"), a)
+        val b = MapsLink.parse("https://maps.app.goo.gl/AbC123", "Dumpling House")!!
+        assertEquals("Dumpling House", b.name); assertEquals("", b.address)
+        val c = MapsLink.parse("Brea, 99 Low Rd, Somewhere https://maps.app.goo.gl/x")!!
+        assertEquals("Brea", c.name); assertEquals("99 Low Rd, Somewhere", c.address)
+        assertEquals("Le Bistro", MapsLink.nameFromUrl("https://www.google.com/maps/place/Le+Bistro/@51.5,-0.1,17z/data=x"))
+        assertNull(MapsLink.parse("just some text https://example.com"))
+        assertTrue(MapsLink.searchUrl("The Corner Cafe").endsWith("query=The+Corner+Cafe"))
+    }
+
+    @Test fun searchIgnoresApostrophesAndFindsBrands() {
+        val f = Food("j", "Sourdough Wholemeal Ciabatta", 220.0, brand = "Jason's")
+        assertTrue(Search.matches(f, "jasons ciabatta")); assertTrue(Search.matches(f, "Jason's sourdough"))
+        assertFalse(Search.matches(f, "tyrrells"))
+    }
 }

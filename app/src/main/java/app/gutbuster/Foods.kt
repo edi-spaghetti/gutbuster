@@ -28,7 +28,10 @@ import java.io.File
 import java.time.LocalDate
 
 private const val RATIOS = "ratios"
-private val Filters = listOf("All" to null, "Ingredients" to Kind.INGREDIENT, "Recipes" to Kind.RECIPE, "Dishes" to Kind.DISH, "Restaurants" to Kind.RESTAURANT, "Ratios" to RATIOS)
+private const val PRODUCTS = "products"
+private const val PLACES = "places"
+private val Filters = listOf("All" to null, "Ingredients" to Kind.INGREDIENT, "Products" to PRODUCTS, "Recipes" to Kind.RECIPE, "Dishes" to Kind.DISH,
+    "Restaurants" to Kind.RESTAURANT, "Places" to PLACES, "Ratios" to RATIOS)
 
 @Composable
 fun FoodsScreen(data: Data, nav: Nav) {
@@ -36,9 +39,9 @@ fun FoodsScreen(data: Data, nav: Nav) {
     var filter by rememberSaveable { mutableIntStateOf(0) }
     var adding by rememberSaveable { mutableStateOf(false) }
     val kind = Filters[filter].second
-    val words = q.trim().lowercase().split(" ").filter { it.isNotBlank() }
+    val words = Search.words(q)
     val shown = data.foods.filter { f ->
-        (kind == null || f.kind == kind) && words.all { Search.key(f).contains(it) } && (!f.archived || q.isNotBlank())
+        (kind == null || f.kind == kind || kind == PRODUCTS && f.product) && words.all { Search.key(f).contains(it) } && (!f.archived || q.isNotBlank())
     }.let { l -> if (kind == Kind.RESTAURANT) l.sortedWith(compareBy({ it.place.lowercase() }, { it.name.lowercase() })) else l }
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Search ${data.foods.count { !it.archived }} foods") }, singleLine = true)
@@ -46,6 +49,7 @@ fun FoodsScreen(data: Data, nav: Nav) {
             Filters.forEachIndexed { i, (s, _) -> FilterChip(filter == i, { filter = i }, { Text(s) }, Modifier.padding(end = 6.dp)) }
         }
         if (kind == RATIOS) { RatioList(data, words, nav); return@Column }
+        if (kind == PLACES) { PlaceList(data, words, nav); return@Column }
         if (!adding) OutlinedButton({ adding = true }, Modifier.fillMaxWidth()) { Text("＋ New") }
         else Row {
             listOf(Kind.INGREDIENT, Kind.RECIPE, Kind.DISH, Kind.RESTAURANT).forEach { k ->
@@ -55,7 +59,9 @@ fun FoodsScreen(data: Data, nav: Nav) {
                 }
             }
         }
-        LazyColumn(Modifier.weight(1f).testTag("foods")) {
+        // each filter keeps its own scroll position, kept while a food is open
+        val listState = rememberSaveable(filter, saver = androidx.compose.foundation.lazy.LazyListState.Saver) { androidx.compose.foundation.lazy.LazyListState() }
+        LazyColumn(Modifier.weight(1f).testTag("foods"), state = listState) {
             items(shown, key = { it.id }) { f ->
                 Row(Modifier.fillMaxWidth().clickable { nav.open(if (f.made) Page.ViewFood(f.id) else Page.EditFood(f)) }.padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -66,6 +72,7 @@ fun FoodsScreen(data: Data, nav: Nav) {
                             if (f.made) "${f.items.size} parts" + (if (f.variations.isNotEmpty()) " · ${f.variations.size} variations" else "") +
                                 (if (f.steps.isNotEmpty()) " · ${f.steps.size} steps" else "") else null,
                             if (f.kind == Kind.RECIPE && f.finishedWeight == null) "not weighed" else null,
+                            if (f.product && !Search.norm(f.name).contains(Search.norm(f.brand))) f.brand else null,
                             if (used > 0) "logged $used×" else null, f.notes.ifBlank { null }).joinToString(" · ")
                         if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -228,7 +235,25 @@ class FoodDraft(food: Food) {
     var ratio by mutableStateOf(food.ratio)
     var fill by mutableStateOf("")
     val steps = mutableStateListOf(*food.steps.toTypedArray())
+    var product by mutableStateOf(food.brand.isNotBlank())
+    var brand by mutableStateOf(food.brand)
+    var barcode by mutableStateOf(food.barcode)
+    var nutrients by mutableStateOf(food.nutrients)
+    /** Open Food Facts lookup: the query asked (null = none), what came back, or what went wrong. */
+    var asked by mutableStateOf<String?>(null)
+    var found by mutableStateOf<List<OffProduct>?>(null)
+    var lookupError by mutableStateOf("")
+
+    fun use(p: OffProduct) {
+        name = p.fullName; brand = p.brand.ifBlank { brand }; barcode = p.code; source = p.url; nutrients = p.nutrients
+        p.kcal100?.let { per100 = num(it, 1) }
+        val have = parsePortions(portions).orEmpty()
+        portions = showPortions(have + p.portions().filter { n -> have.none { it.name.equals(n.name, true) } })
+        found = null; asked = null
+    }
 }
+
+fun nutrientLine(n: Map<String, Double>) = n.entries.joinToString(" · ") { (k, v) -> "$k ${num(v, 1)} g" }
 
 @Composable
 fun FoodForm(data: Data, page: Page.EditFood, actions: Actions, save: (List<Food>) -> Unit, delete: (Food) -> Unit, nav: Nav) {
@@ -241,13 +266,22 @@ fun FoodForm(data: Data, page: Page.EditFood, actions: Actions, save: (List<Food
         source = d.source.trim(), place = if (d.kind == Kind.RESTAURANT) d.place.trim() else "", portions = parsePortions(d.portions) ?: food.portions,
         items = if (made) d.parts.build(data) else emptyList(), finishedWeight = if (made) Expr.eval(d.finished) else null,
         makes = Expr.eval(d.makes), statedKcal = if (d.kind == Kind.RESTAURANT) Expr.eval(d.stated) else null, steps = d.steps.toList(),
-        role = if (made) "" else d.role, ratio = if (made && d.kind != Kind.RESTAURANT) d.ratio else null)
+        role = if (made) "" else d.role, ratio = if (made && d.kind != Kind.RESTAURANT) d.ratio else null,
+        brand = if (!made && d.product) d.brand.trim() else "", barcode = if (!made && d.product) d.barcode.trim() else "",
+        nutrients = if (!made) d.nutrients else emptyMap())
     fun removeItem(i: Int) {
         d.parts.removeAt(i)
         d.steps.indices.forEach { s -> d.steps[s] = d.steps[s].copy(items = d.steps[s].items.filter { it != i }.map { if (it > i) it - 1 else it }) }
     }
     val ok = d.name.isNotBlank() && (made || Expr.eval(d.per100) != null) && parsePortions(d.portions) != null &&
-        (d.kind != Kind.RESTAURANT || d.place.isNotBlank())
+        (d.kind != Kind.RESTAURANT || d.place.isNotBlank()) && (made || !d.product || d.brand.isNotBlank())
+    d.asked?.let { q ->
+        LaunchedEffect(q) {
+            d.lookupError = ""
+            try { d.found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { actions.offSearch(q) } }
+            catch (e: Exception) { d.found = emptyList(); d.lookupError = "Couldn't reach Open Food Facts (${e.message})" }
+        }
+    }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
     FormTop(if (existing) "Edit" else "New " + Kind.label(d.kind).lowercase(), nav.close) {
@@ -259,9 +293,45 @@ fun FoodForm(data: Data, page: Page.EditFood, actions: Actions, save: (List<Food
                 items(Kind.made) { k -> FilterChip(d.kind == k, { d.kind = k }, { Text(Kind.label(k)) }, Modifier.padding(end = 6.dp)) }
             }
             OutlinedTextField(d.name, { d.name = it }, Modifier.fillMaxWidth().testTag("name"), label = { Text("Name") }, singleLine = true)
-            if (d.kind == Kind.RESTAURANT) OutlinedTextField(d.place, { d.place = it }, Modifier.fillMaxWidth().testTag("dishplace"),
-                label = { Text("Restaurant or shop") }, singleLine = true, isError = d.place.isBlank())
+            if (d.kind == Kind.RESTAURANT) {
+                OutlinedTextField(d.place, { d.place = it }, Modifier.fillMaxWidth().testTag("dishplace"),
+                    label = { Text("Restaurant or shop") }, singleLine = true, isError = d.place.isBlank())
+                PlaceLink(data, d.place, actions)
+            }
             if (!made) {
+                Row(Modifier.padding(top = 6.dp)) {
+                    FilterChip(!d.product, { d.product = false }, { Text("Produce") }, Modifier.padding(end = 6.dp).testTag("produce"))
+                    FilterChip(d.product, { d.product = true }, { Text("Named product") }, Modifier.testTag("product"))
+                }
+                Text(if (d.product) "A branded thing you buy (Tyrrell's crisps, Jason's ciabatta): exact values from the pack or Open Food Facts."
+                    else "Generic: apples, butter, whole milk. Any brand will do.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (d.product) {
+                    OutlinedTextField(d.brand, { d.brand = it }, Modifier.fillMaxWidth().testTag("brand"), label = { Text("Brand") }, singleLine = true,
+                        isError = d.brand.isBlank())
+                    OutlinedTextField(d.barcode, { d.barcode = it }, Modifier.fillMaxWidth().testTag("barcode"), label = { Text("Barcode (optional)") }, singleLine = true)
+                    val q = d.barcode.trim().ifBlank { listOf(d.brand.trim(), d.name.trim()).filter { it.isNotBlank() }
+                        .let { l -> if (l.size == 2 && Search.norm(l[1]).contains(Search.norm(l[0]))) l[1] else l.joinToString(" ") } }
+                    OutlinedButton({ d.found = null; d.asked = q }, Modifier.fillMaxWidth().testTag("lookup"), enabled = q.isNotBlank() && (d.asked == null || d.found != null)) {
+                        Text(if (d.asked != null && d.found == null) "Looking up…" else "Look up on Open Food Facts")
+                    }
+                    d.found?.let { res ->
+                        Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                            Column(Modifier.padding(8.dp)) {
+                                if (d.lookupError.isNotBlank()) Text(d.lookupError, color = Amber, style = MaterialTheme.typography.bodySmall)
+                                else if (res.isEmpty()) Text("Nothing found for \"${d.asked}\". Type the values off the pack.", style = MaterialTheme.typography.bodySmall)
+                                res.forEach { p ->
+                                    Column(Modifier.fillMaxWidth().clickable { d.use(p) }.padding(vertical = 8.dp)) {
+                                        Text(p.fullName, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(listOfNotNull(p.quantity.ifBlank { null }, p.kcal100?.let { "${kcal(it)} kcal/100g" } ?: "no kcal", p.code).joinToString(" · "),
+                                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    HorizontalDivider()
+                                }
+                                TextButton({ d.found = null; d.asked = null }) { Text("Close") }
+                            }
+                        }
+                    }
+                }
                 AmountField("kcal per 100 g", d.per100, { d.per100 = it }, Modifier.fillMaxWidth().testTag("per100"))
                 if (data.roles.isNotEmpty()) {
                     Text("Part it plays in ratios", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelLarge)
@@ -273,7 +343,11 @@ fun FoodForm(data: Data, page: Page.EditFood, actions: Actions, save: (List<Food
                 OutlinedTextField(d.portions, { d.portions = it }, Modifier.fillMaxWidth(), label = { Text("Portions (1 slice = 36 g; 1 egg = 60 g)") },
                     isError = parsePortions(d.portions) == null)
             }
-            OutlinedTextField(d.notes, { d.notes = it }, Modifier.fillMaxWidth(), label = { Text("Notes (brand, shop...)") })
+            if (!made && d.nutrients.isNotEmpty()) Text("Per 100 g: " + nutrientLine(d.nutrients), Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!made && d.product && d.source.isNotBlank()) Text("From " + d.source, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            OutlinedTextField(d.notes, { d.notes = it }, Modifier.fillMaxWidth(), label = { Text("Notes (shop, how it's sold...)") })
             if (existing && made && data.inHistory(food.id)) Text("Already in your log: changing what's in it saves a new version " +
                 "(${Calc.baseName(d.name)} v${Calc.versionOf(food.name) + 1}), and past meals keep this one.",
                 Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -363,7 +437,7 @@ fun FoodPicker(data: Data, exclude: String?, pick: (Food) -> Unit, cancel: () ->
                 TextButton(cancel) { Text("Cancel") }
             }
             val skip = { f: Food -> exclude != null && data.contains(f, exclude) }
-            val words = q.lowercase().split(" ").filter { it.length > 2 }
+            val words = Search.words(q).filter { it.length > 2 }
             val found = suggestions(data, q, 8, skip).ifEmpty { if (words.isEmpty()) emptyList() else
                 data.foods.filter { f -> !f.archived && !skip(f) && words.any { Search.key(f).contains(it) } }.take(8) }
             found.forEach { f ->

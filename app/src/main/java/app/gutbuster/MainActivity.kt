@@ -1,5 +1,6 @@
 package app.gutbuster
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -16,13 +17,19 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.time.LocalDate
+import kotlin.concurrent.thread
 
 class MainActivity : ComponentActivity() {
+    private val shared = MutableStateFlow<MapsLink.Shared?>(null)
+    companion object { /** The place "Find on Maps" was last pressed for: a link shared back is offered for it first. */ var mapsWaiting: String? = null }
     private val repo by lazy { LocalRepository.get(this) }
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
@@ -95,8 +102,32 @@ class MainActivity : ComponentActivity() {
             backups = { Backups.list(this) },
             backupError = { Backups.lastError(this) },
             updates = UpdateUi.real(this, "Gutbuster", BuildConfig.UPDATE_URL, server = "robobutler"),
+            openUrl = { u -> try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } catch (e: Exception) { toast("Could not open it: ${e.message}") } },
+            findOnMaps = { name ->
+                mapsWaiting = name
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(MapsLink.searchUrl(name)))) } catch (e: Exception) { toast("Could not open Maps: ${e.message}") }
+            },
+            mapsWaiting = { mapsWaiting },
+            shared = shared,
+            clearShared = { shared.value = null },
+            offSearch = { q -> if (q.trim().all { it.isDigit() } && q.trim().length >= 8) listOfNotNull(OpenFoodFacts.byBarcode(q)) else OpenFoodFacts.search(q) },
         )
         setContent { AppUi(repo, actions) }
+        handleShare(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShare(intent)
+    }
+
+    /** A place shared from Google Maps (Share > Gutbuster) is linked to one of your places. */
+    private fun handleShare(i: Intent?) {
+        if (i?.action != Intent.ACTION_SEND) return
+        val s = MapsLink.parse(i.getStringExtra(Intent.EXTRA_TEXT), i.getStringExtra(Intent.EXTRA_SUBJECT))
+        if (s == null) { toast("Gutbuster takes places shared from Google Maps"); return }
+        if (s.name.isNotBlank()) { shared.value = s; return }
+        thread { val n = MapsLink.resolve(s.url)?.let { MapsLink.nameFromUrl(it) }.orEmpty(); runOnUiThread { shared.value = s.copy(name = n) } }
     }
 
     override fun onResume() {
@@ -110,6 +141,10 @@ class Actions(
     val pickImage: ((String) -> Unit) -> Unit = {}, val imageDir: File? = null,
     val restore: (File) -> Unit = {}, val backups: () -> List<File> = { emptyList() }, val backupError: () -> String = { "" },
     val updates: UpdateUi = UpdateUi(),
+    val openUrl: (String) -> Unit = {}, val findOnMaps: (String) -> Unit = {}, val mapsWaiting: () -> String? = { null },
+    val shared: StateFlow<MapsLink.Shared?> = MutableStateFlow(null), val clearShared: () -> Unit = {},
+    /** Open Food Facts: a name, or a barcode. Blocks; called off the main thread. */
+    val offSearch: (String) -> List<OffProduct> = { emptyList() },
 )
 
 /** Pages that open over the tabs. Forms keep their state (draft) on the page, so it survives a page opened on top. */
@@ -121,6 +156,8 @@ sealed interface Page {
     data class Cook(val id: String, val factor: Double, val variation: String? = null) : Page
     class EditVariation(val food: String, val variation: String?) : Page { var draft: VariationDraft? = null }
     class EditRatio(val ratio: Ratio) : Page { var draft: RatioDraft? = null }
+    class EditPlace(val place: Place) : Page { var draft: PlaceDraft? = null }
+    class LinkPlace(val shared: MapsLink.Shared) : Page
 }
 
 val Accent = Color(0xFFB5532C)
@@ -131,6 +168,8 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var day by remember { mutableStateOf(LocalDate.now()) }
     val stack = remember { mutableStateListOf<Page>() }
+    // Keeps each tab's search and filter while a page is open over the tabs.
+    val tabState = rememberSaveableStateHolder()
     val dark = isSystemInDarkTheme()
     val colors = if (dark) darkColorScheme(primary = Color(0xFFE0855C), secondaryContainer = Color(0xFF4A3328))
     else lightColorScheme(primary = Accent, secondaryContainer = Color(0xFFF6DDD0))
@@ -140,6 +179,8 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
     LaunchedEffect(Unit) { actions.updates.refresh(quiet = true) }
     LaunchedEffect(data) { Calc.fillIns(data).takeIf { it.isNotEmpty() }?.let { repo.put(it) } }
     val nav = Nav(open = { stack.add(it) }, close = { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) })
+    val shared by actions.shared.collectAsState()
+    LaunchedEffect(shared) { shared?.let { nav.open(Page.LinkPlace(it)); actions.clearShared() } }
 
     MaterialTheme(colors) {
         Surface(Modifier.fillMaxSize()) {
@@ -148,9 +189,9 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
                 BackHandler { nav.close() }
                 Box(Modifier.systemBarsPadding().imePadding()) {
                     when (top) {
-                        is Page.Meal -> MealForm(data, top, save = { save(listOf(it)); nav.close() }, delete = { repo.delete(it); nav.close() }, nav)
+                        is Page.Meal -> MealForm(data, top, actions, save = { save(listOf(it) + data.newPlace(it.place)); nav.close() }, delete = { repo.delete(it); nav.close() }, nav)
                         is Page.EditFood -> FoodForm(data, top, actions, save = { fs ->
-                            save(fs); nav.close()
+                            save(fs + fs.flatMap { data.newPlace(it.place) }.distinctBy { it.name.lowercase() }); nav.close()
                             val next = fs.firstOrNull { it.previous == top.food.id }
                             if (next != null && stack.lastOrNull() == Page.ViewFood(top.food.id)) { nav.close(); nav.open(Page.ViewFood(next.id)) }
                             top.then?.invoke(next ?: fs.first())
@@ -162,10 +203,12 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
                             // a new version opens in place of the old one
                             fs.firstOrNull { it.previous == f.id }?.let { n -> nav.close(); nav.open(Page.ViewFood(n.id)) }
                         }, nav) } ?: SideEffect { nav.close() }
+                        is Page.EditPlace -> PlaceForm(data, top, actions, save = { save(it); nav.close() }, delete = { repo.delete(it); nav.close() }, nav)
+                        is Page.LinkPlace -> LinkPlaceForm(data, top, actions.mapsWaiting(), save = { save(it); nav.close() }, nav)
                         is Page.EditRatio -> RatioForm(data, top, save = { save(listOf(it)); nav.close() }, delete = { repo.delete(it); nav.close() }, nav)
                     }
                 }
-            } else Scaffold(Modifier.systemBarsPadding(), topBar = { UpdateBar(actions.updates) }, bottomBar = {
+            } else tabState.SaveableStateProvider("tabs") { Scaffold(Modifier.systemBarsPadding(), topBar = { UpdateBar(actions.updates) }, bottomBar = {
                 NavigationBar {
                     listOf("Today" to "🍽️", "Foods" to "🥕", "Weight" to "⚖️", "Exercise" to "🏃", "More" to "⚙️").forEachIndexed { i, (label, icon) ->
                         NavigationBarItem(tab == i, { tab = i }, { Text(icon) }, label = { Text(label) })
@@ -181,7 +224,7 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
                         else -> MoreScreen(data, save, actions)
                     }
                 }
-            }
+            } }
         }
     }
 }

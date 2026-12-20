@@ -83,7 +83,7 @@ class LocalRepository private constructor(ctx: Context) : SQLiteOpenHelper(ctx, 
 object Json {
     const val FORMAT = "gutbuster-backup"
     /** kind stored in the database -> key in a backup file */
-    val KEYS = linkedMapOf("profile" to "profile", "food" to "foods", "entry" to "entries", "weight" to "weights", "exercise" to "exercises", "daynote" to "dayNotes", "ratio" to "ratios")
+    val KEYS = linkedMapOf("profile" to "profile", "food" to "foods", "entry" to "entries", "weight" to "weights", "exercise" to "exercises", "daynote" to "dayNotes", "ratio" to "ratios", "place" to "places")
 
     private fun JSONObject.dbl(k: String) = if (!has(k) || isNull(k)) null else getDouble(k)
     private fun JSONObject.str(k: String) = if (!has(k) || isNull(k)) null else getString(k)
@@ -100,7 +100,8 @@ object Json {
             .put("portions", JSONArray(x.portions.map { JSONObject().put("name", it.name).put("grams", it.grams) }))
             .put("variations", JSONArray(x.variations.map { v -> JSONObject().put("id", v.id).put("name", v.name).put("items", items(v.items)).putOpt("finishedWeight", v.finishedWeight) }))
             .put("place", x.place).putOpt("statedKcal", x.statedKcal).putOpt("previous", x.previous)
-            .put("role", x.role).putOpt("ratio", x.ratio)
+            .put("role", x.role).putOpt("ratio", x.ratio).put("brand", x.brand).put("barcode", x.barcode)
+            .put("nutrients", JSONObject().apply { x.nutrients.forEach { (k, v) -> put(k, v) } })
         is Entry -> "entry" to JSONObject().put("id", x.id).put("date", x.date.toString()).put("name", x.name).put("label", x.label).put("place", x.place)
             .put("notes", x.notes).put("createdAt", x.createdAt).put("items", items(x.items))
         is Weight -> "weight" to JSONObject().put("id", x.id).put("date", x.date.toString()).put("kg", x.kg)
@@ -108,6 +109,8 @@ object Json {
             .putOpt("minutes", x.minutes).putOpt("kcal", x.kcal).putOpt("km", x.km).put("notes", x.notes)
         is Ratio -> "ratio" to JSONObject().put("id", x.id).put("name", x.name).put("notes", x.notes)
             .put("parts", JSONArray(x.parts.map { JSONObject().put("role", it.role).put("parts", it.parts) }))
+        is Place -> "place" to JSONObject().put("id", x.id).put("name", x.name).put("address", x.address).put("mapsUrl", x.mapsUrl)
+            .put("mapsName", x.mapsName).put("notes", x.notes)
         is DayNote -> "daynote" to JSONObject().put("id", x.id).put("date", x.date.toString()).put("text", x.text)
         else -> error("Unknown record")
     }
@@ -133,7 +136,9 @@ object Json {
             j.optString("source"), j.optBoolean("archived"), j.dbl("makes"),
             j.optJSONArray("portions").objs().map { Portion(it.getString("name"), it.getDouble("grams")) },
             j.optJSONArray("variations").objs().map { Variation(it.getString("id"), it.getString("name"), items(it.optJSONArray("items")), it.dbl("finishedWeight")) },
-            j.optString("place"), j.dbl("statedKcal"), j.str("previous"), j.optString("role"), j.str("ratio"))
+            j.optString("place"), j.dbl("statedKcal"), j.str("previous"), j.optString("role"), j.str("ratio"),
+            j.optString("brand"), j.optString("barcode"),
+            j.optJSONObject("nutrients")?.let { n -> n.keys().asSequence().associateWith { n.getDouble(it) } } ?: emptyMap())
     }
 
     /** v0.1-0.2 entries were either one food (foodId, grams, kcal) or a meal (items); both become a meal of items. */
@@ -153,11 +158,13 @@ object Json {
         j.dbl("minutes"), j.dbl("kcal"), j.dbl("km"), j.optString("notes"))
     fun ratio(j: JSONObject) = Ratio(j.getString("id"), j.getString("name"),
         j.optJSONArray("parts").objs().map { RatioPart(it.getString("role"), it.getDouble("parts")) }, j.optString("notes"))
+    fun place(j: JSONObject) = Place(j.getString("id"), j.getString("name"), j.optString("address"), j.optString("mapsUrl"),
+        j.optString("mapsName"), j.optString("notes"))
     fun dayNote(j: JSONObject) = DayNote(j.getString("id"), LocalDate.parse(j.getString("date")), j.getString("text"))
 
     fun decode(kind: String, j: JSONObject): Any? = when (kind) {
         "profile" -> profile(j); "food" -> food(j); "entry" -> entry(j); "weight" -> weight(j)
-        "exercise" -> exercise(j); "daynote" -> dayNote(j); "ratio" -> ratio(j); else -> null
+        "exercise" -> exercise(j); "daynote" -> dayNote(j); "ratio" -> ratio(j); "place" -> place(j); else -> null
     }
 
     fun data(rows: List<Pair<String, JSONObject>>): Data {
@@ -170,13 +177,14 @@ object Json {
             all.filterIsInstance<Exercise>().sortedByDescending { it.date },
             all.filterIsInstance<DayNote>().sortedBy { it.date },
             all.filterIsInstance<Ratio>().sortedBy { it.name.lowercase() },
+            all.filterIsInstance<Place>().sortedBy { it.name.lowercase() },
         )
     }
 
     fun backup(d: Data, images: File?): String {
-        val o = JSONObject().put("format", FORMAT).put("version", 3)
+        val o = JSONObject().put("format", FORMAT).put("version", 4)
         KEYS.values.forEach { o.put(it, JSONArray()) }
-        val all: List<Any> = listOfNotNull(d.profile) + d.foods + d.entries + d.weights + d.exercises + d.dayNotes + d.ratios
+        val all: List<Any> = listOfNotNull(d.profile) + d.foods + d.entries + d.weights + d.exercises + d.dayNotes + d.ratios + d.places
         all.forEach { val (k, j) = encode(it); o.getJSONArray(KEYS.getValue(k)).put(j) }
         o.put("images", imagesJson(d.foods, images))
         return o.toString(1)
@@ -207,7 +215,7 @@ object Json {
 
     /** Only records not already present, so importing the same file twice is safe. */
     fun newOnly(p: Parsed, existing: Data): List<Any> {
-        val have = (listOfNotNull(existing.profile) + existing.foods + existing.entries + existing.weights + existing.exercises + existing.dayNotes + existing.ratios).map { id(it) }.toSet()
+        val have = (listOfNotNull(existing.profile) + existing.foods + existing.entries + existing.weights + existing.exercises + existing.dayNotes + existing.ratios + existing.places).map { id(it) }.toSet()
         return p.items.filter { id(it) !in have }
     }
 

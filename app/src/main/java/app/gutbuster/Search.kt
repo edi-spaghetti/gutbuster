@@ -26,27 +26,30 @@ object Pinyin {
     }
 }
 
-/** What a search is matched against: the name and place, plus for Chinese names their pinyin
- *  joined ("roujiamo"), spaced ("rou jia mo") and as initials ("rjm"). */
+/** What a search is matched against: the name, place and brand, plus for Chinese names their pinyin
+ *  joined ("roujiamo"), spaced ("rou jia mo") and as initials ("rjm"). Apostrophes are ignored, so "tyrrells" finds Tyrrell's. */
 object Search {
     private val keys = ConcurrentHashMap<String, String>()
 
+    /** Lower case, without apostrophes. */
+    fun norm(s: String) = s.lowercase().replace(Regex("['’‘`]"), "")
+
     fun key(name: String, place: String = ""): String = keys.getOrPut("$name\u0000$place") {
-        val base = "$name $place".lowercase()
+        val base = norm("$name $place")
         val py = Pinyin.syllables(name)
         if (py.isEmpty()) base else base + " | " + py.joinToString("") + " | " + py.joinToString(" ") + " | " + py.joinToString("") { it.take(1) }
     }
 
-    fun key(f: Food) = key(f.name, f.place)
+    fun key(f: Food) = key(f.name, listOf(f.place, f.brand).filter { it.isNotBlank() }.joinToString(" "))
 
     /** Every word of [q] is found in [f]'s key. */
     fun matches(f: Food, q: String): Boolean = words(q).let { w -> w.all { key(f).contains(it) } }
 
     /** The name, or its joined pinyin, starts with [q]. */
     fun startsWith(f: Food, q: String): Boolean {
-        val t = q.trim().lowercase()
-        return f.name.lowercase().startsWith(t) || Pinyin.syllables(f.name).joinToString("").startsWith(t.replace(" ", ""))
+        val t = norm(q.trim())
+        return norm(f.name).startsWith(t) || Pinyin.syllables(f.name).joinToString("").startsWith(t.replace(" ", ""))
     }
 
-    fun words(q: String) = q.trim().lowercase().split(" ").filter { it.isNotBlank() }
+    fun words(q: String) = norm(q.trim()).split(" ").filter { it.isNotBlank() }
 }

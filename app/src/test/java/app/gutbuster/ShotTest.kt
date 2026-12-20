@@ -21,7 +21,7 @@ class ShotTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun screens() {
-        val f = File("../private/gutbuster-v04.json")
+        val f = File("../private/gutbuster-v0.10-data.json")
         assumeTrue(System.getenv("GUTBUSTER_SHOTS") != null && f.exists())
         val p = Json.parseBackup(f.readText())
         val dir = File("build/shots").apply { mkdirs() }
@@ -57,6 +57,17 @@ class ShotTest {
         compose.onNodeWithText("Restaurants").tap(); shot("9-restaurants")
         compose.onNodeWithTag("foods").performScrollToNode(hasText("🏠 dragon roll", substring = true))
         compose.onNodeWithText("🏠 dragon roll", substring = true).tap(); shot("10-dragon-roll")
+        compose.onAllNodesWithText("‹ Back")[0].tap()
+        compose.onNodeWithText("Products").tap(); shot("13-products")
+        compose.onNodeWithText("🏷️ guylian seahorses").tap(); shot("14-product-edit")
+        compose.onNodeWithTag("product").assertExists()
+        compose.onAllNodesWithText("‹ Back")[0].tap()
+        compose.onNodeWithText("Places").performScrollTo().tap(); shot("15-places")
+        compose.onAllNodesWithText("not on Maps")[0].tap(); shot("16-place")
+        compose.onAllNodesWithText("‹ Back")[0].tap()
+        compose.onNodeWithText("Ingredients").performScrollTo().tap()
+        compose.onNodeWithText("＋ New").tap(); compose.onNodeWithText("Ingredient").tap()
+        compose.onNodeWithTag("product").tap(); shot("17-new-product")
         compose.onAllNodesWithText("‹ Back")[0].tap()
         compose.onNodeWithText("More").tap(); shot("11-more")
         compose.onNodeWithText("Check for updates").performScrollTo(); shot("12-more-app")

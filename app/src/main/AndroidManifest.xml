@@ -3,6 +3,8 @@
     <application android:label="Gutbuster" android:icon="@drawable/ic_app" android:allowBackup="false" android:theme="@style/AppTheme">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <!-- Places shared from Google Maps (Share > Gutbuster) link a restaurant to its Maps entry. -->
+            <intent-filter><action android:name="android.intent.action.SEND" /><category android:name="android.intent.category.DEFAULT" /><data android:mimeType="text/plain" /></intent-filter>
         </activity>
     </application>
 </manifest>

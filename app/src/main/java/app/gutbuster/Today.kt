@@ -30,7 +30,7 @@ fun dayLabel(d: LocalDate, today: LocalDate = LocalDate.now()) = when (d) {
 }
 
 /** How a food is shown in lists: an icon for its kind, and where a restaurant dish is from. */
-fun foodLabel(f: Food) = Kind.icon(f.kind) + f.name + if (f.kind == Kind.RESTAURANT && f.place.isNotBlank()) " · ${f.place}" else ""
+fun foodLabel(f: Food) = (if (f.product) "🏷️ " else Kind.icon(f.kind)) + f.name + if (f.kind == Kind.RESTAURANT && f.place.isNotBlank()) " · ${f.place}" else ""
 
 @Composable
 fun DayBar(day: LocalDate, setDay: (LocalDate) -> Unit, allowFuture: Boolean = false) {
@@ -131,7 +131,7 @@ fun suggestions(data: Data, q: String, limit: Int = 40, exclude: (Food) -> Boole
     if (t.isEmpty()) return data.usage.entries.sortedByDescending { it.value.at }.mapNotNull { data.foodById[it.key] }
         .filter { it in live }.take(limit)
     val use = { f: Food -> data.usage[f.id]?.count ?: 0 }
-    val words = t.split(" ").filter { it.isNotBlank() }
+    val words = Search.words(t)
     return live.filter { f -> val n = Search.key(f); words.all { n.contains(it) } }
         .sortedWith(compareBy<Food> { !Search.startsWith(it, t) }.thenByDescending(use).thenBy { it.name.length }).take(limit)
 }
@@ -207,7 +207,7 @@ class MealDraft(data: Data, val entry: Entry?, date0: LocalDate, preset: Food?) 
 }
 
 @Composable
-fun MealForm(data: Data, page: Page.Meal, save: (Entry) -> Unit, delete: (Entry) -> Unit, nav: Nav) {
+fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Unit, delete: (Entry) -> Unit, nav: Nav) {
     val d = page.draft ?: MealDraft(data, page.entry, page.date, page.food?.let { data.foodById[it] }).also { page.draft = it }
     val entry = d.entry
     val all = d.items.indices.map { d.built(data, it) }
@@ -228,8 +228,9 @@ fun MealForm(data: Data, page: Page.Meal, save: (Entry) -> Unit, delete: (Entry)
                 if (d.label.isNotBlank() && d.label !in Labels) item { FilterChip(true, { d.label = "" }, { Text(d.label) }) }
             }
             OutlinedTextField(d.place, { d.place = it }, Modifier.fillMaxWidth().testTag("place"), label = { Text("Where (optional: a restaurant, a shop)") }, singleLine = true)
-            if (d.place.isBlank() && data.places.isNotEmpty()) LazyRow {
-                items(data.places.take(8)) { p -> AssistChip({ d.place = p }, { Text(p) }, Modifier.padding(end = 6.dp)) }
+            PlaceLink(data, d.place, actions)
+            if (d.place.isBlank() && data.placeNames.isNotEmpty()) LazyRow {
+                items(data.placeNames.take(8)) { p -> AssistChip({ d.place = p }, { Text(p) }, Modifier.padding(end = 6.dp)) }
             }
             Text("${kcal(total ?: 0.0)} kcal" + if (missing > 0) " so far: $missing still to fill in" else "",
                 Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.headlineSmall,
