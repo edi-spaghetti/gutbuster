@@ -1,14 +1,10 @@
 package app.gutbuster
 
-import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageInstaller
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
-import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -58,38 +55,17 @@ object Updates {
     fun openAllowSetting(c: Context) = c.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.packageName))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 
-    /** Downloads, checks the checksum, and hands the APK to Android's installer. The app closes when it is replaced.
+    /** Downloads, checks the checksum, and opens it in Android's own installer, which asks to confirm (as the Media app does).
+     *  A silent self-install (PackageInstaller session) got the app flagged as harmful by Play Protect, so it isn't used.
      *  Network: call off the main thread. The data is backed up by Backups.beforeOpen when the new version first opens. */
     fun install(c: Context, r: Release) {
         val bytes = get(BASE + r.apk)
         check(sha256(bytes) == r.sha256) { "the download was damaged, try again" }
-        val pi = c.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppPackageName(c.packageName)
-            if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-        }
-        val id = pi.createSession(params)
-        pi.openSession(id).use { s ->
-            s.openWrite("gutbuster.apk", 0, bytes.size.toLong()).use { out -> out.write(bytes); s.fsync(out) }
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-            val done = PendingIntent.getBroadcast(c, id, Intent(c, UpdateReceiver::class.java).setPackage(c.packageName), flags)
-            s.commit(done.intentSender)
-        }
-    }
-}
-
-/** Android reports back here: ask the user to confirm when it needs to, or say why it failed. */
-class UpdateReceiver : BroadcastReceiver() {
-    override fun onReceive(c: Context, i: Intent) {
-        when (i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
-            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                @Suppress("DEPRECATION") val confirm = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
-                else i.getParcelableExtra(Intent.EXTRA_INTENT)
-                confirm?.let { c.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            }
-            PackageInstaller.STATUS_SUCCESS -> {}
-            else -> Toast.makeText(c, "Update failed: " + (i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "unknown"), Toast.LENGTH_LONG).show()
-        }
+        val apk = File(c.cacheDir, "updates/Gutbuster.apk").apply { parentFile?.mkdirs() }
+        apk.writeBytes(bytes)
+        val uri = FileProvider.getUriForFile(c, "${c.packageName}.files", apk)
+        c.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
 
@@ -122,7 +98,7 @@ class UpdateUi(
         if (!allowed()) { status = "Allow Gutbuster to install updates, then come back and tap Update again"; allow(); return }
         busy = true
         status = "Downloading v${r.versionName}…"
-        try { install(r); status = "Installing: the app will close, then open it again" }
+        try { install(r); status = "Confirm the install; the app closes, then open it again" }
         catch (e: Exception) { status = "Update failed: ${e.message}" }
         finally { busy = false }
     }

@@ -154,7 +154,7 @@ class AppTest {
         compose.onNodeWithText("Update").tap()
         compose.waitUntil(3000) { installed != null }
         assertEquals(r, installed)
-        compose.onNodeWithText("Installing", substring = true).assertExists()
+        compose.onNodeWithText("Confirm the install", substring = true).assertExists()
     }
 
     @Test fun noBarWhenUpToDateOrUnreachable() {

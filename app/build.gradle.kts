@@ -6,7 +6,7 @@ val updateUrl = Properties().apply { rootProject.file("local.properties").takeIf
 android {
     namespace = "app.gutbuster"
     compileSdk = 34
-    defaultConfig { applicationId = "app.gutbuster"; minSdk = 26; targetSdk = 34; versionCode = 7; versionName = "0.7"; buildConfigField("String", "UPDATE_URL", "\"$updateUrl\"") }
+    defaultConfig { applicationId = "app.gutbuster"; minSdk = 26; targetSdk = 34; versionCode = 8; versionName = "0.8"; buildConfigField("String", "UPDATE_URL", "\"$updateUrl\"") }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
