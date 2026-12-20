@@ -50,7 +50,9 @@ class AppTest {
     }
 
     @Test fun everyRecordSurvivesABackupRoundTrip() {
-        val repo = FakeRepo(sample() + Entry(date = today, items = listOf(Item("porridge", "porridge", 300.0, "", 400.0, "rich")), label = "second breakfast", place = "home"))
+        val repo = FakeRepo(sample() + Entry(date = today, items = listOf(Item("porridge", "porridge", 300.0, "", 400.0, "rich", role = "liquid")), label = "second breakfast", place = "home") +
+            Ratio("pk", "pancake", listOf(RatioPart("flour", 2.0), RatioPart("fat", 0.5)), "Ruhlman") + Food("fl", "flour", 342.0, role = "flour") +
+            Food("pc", "pancakes", kind = Kind.RECIPE, ratio = "pk", items = listOf(Item("fl", "flour", 100.0))))
         val text = Json.backup(repo.data.value, null)
         val back = FakeRepo(Json.parseBackup(text).items).data.value
         assertEquals(repo.data.value.copy(), back.copy())
@@ -59,6 +61,46 @@ class AppTest {
         assertEquals("199-59", back.entries.first { it.items.single().foodId == "oats" }.items.single().gramsText)
         assertEquals("rich", back.entries.single { it.label == "second breakfast" }.items.single().variation)
         assertTrue(back.entries.any { it.pending })
+        assertEquals("flour 2 : fat ½", back.ratioById["pk"]!!.text())
+        assertEquals("pk", back.foodById["pc"]!!.ratio); assertEquals("flour", back.foodById["fl"]!!.role)
+    }
+
+    @Test fun replaceAllWipesWhatWasThere() {
+        val repo = FakeRepo(sample())
+        val other = listOf(Food("x", "kimchi", 15.0), Ratio("r", "bread", listOf(RatioPart("flour", 5.0), RatioPart("liquid", 3.0))))
+        repo.replaceAll(Json.parseBackup(Json.backup(Data(foods = listOf(other[0] as Food), ratios = listOf(other[1] as Ratio)), null)).items)
+        assertEquals(listOf("kimchi"), repo.data.value.foods.map { it.name })
+        assertEquals(1, repo.data.value.ratios.size); assertTrue(repo.data.value.entries.isEmpty())
+    }
+
+    /** A ratio is made in Foods > Ratios; a recipe picks it, fills a batch in that ratio, and shows its own proportions. */
+    @Test fun aRecipeIsBuiltFromARatio() {
+        val repo = FakeRepo(listOf(Food("fl", "flour", 342.0, role = "flour"), Food("mi", "milk", 66.0, role = "liquid")))
+        compose.setContent { AppUi(repo) }
+        compose.onNodeWithText("Foods").tap()
+        compose.onNodeWithText("Ratios").tap()
+        compose.onNodeWithText("＋ New ratio").tap()
+        compose.onNodeWithTag("rationame").performTextInput("batter")
+        compose.onNodeWithTag("ratioparts").performTextInput("flour 1, liquid 2")
+        compose.onNodeWithTag("saveratio").tap()
+        assertEquals("flour 1 : liquid 2", repo.data.value.ratios.single().text())
+        compose.onNodeWithText("Recipes").tap()
+        compose.onNodeWithText("＋ New").tap()
+        compose.onNodeWithText("Recipe").tap()
+        compose.onNodeWithTag("name").performTextInput("thin batter")
+        compose.onNodeWithTag("ratio-batter").tap()
+        compose.onNodeWithTag("filltotal").performTextInput("300")
+        compose.onNodeWithTag("fillratio").tap()
+        compose.onNodeWithTag("ratioline").assertTextContains("This: flour 1 : liquid 2", substring = true)
+        compose.onNodeWithTag("role1").tap()   // milk: liquid -> flour
+        compose.onNodeWithTag("ratioline").assertTextContains("This: flour 1 : liquid 0", substring = true)
+        compose.onNodeWithTag("role1").tap()   // -> extra
+        compose.onNodeWithTag("ratioline").assertTextContains("extras: milk", substring = true)
+        compose.onNodeWithTag("role1").tap()   // -> back to the ingredient's own role
+        compose.onNodeWithTag("savefood").tap()
+        val r = repo.data.value.foods.single { it.name == "thin batter" }
+        assertEquals(listOf(100.0, 200.0), r.items.map { it.grams })
+        assertEquals(repo.data.value.ratios.single().id, r.ratio)
     }
 
     @Test fun importingTwiceAddsNothingTheSecondTime() {
@@ -260,17 +302,22 @@ class AppTest {
         assertEquals(15.0, repo.data.value.entries.single { it.title == "kimchi" }.kcal!!, 1e-9)
     }
 
-    /** Developer-only: the sheet import plus the 18-19 Dec file, after the app's fill-in pass. */
-    @Test fun theLatestDaysFillInFromFoods() {
-        val a = File("../private/gutbuster-import.json"); val b = File("../private/gutbuster-2026-12-18-19.json")
-        assumeTrue(a.exists() && b.exists())
-        val repo = FakeRepo(Json.parseBackup(a.readText()).items + Json.parseBackup(b.readText()).items)
-        repo.put(Calc.fillIns(repo.data.value))
-        val d = repo.data.value
-        listOf("2026-12-17", "2026-12-18", "2026-12-19").map { LocalDate.parse(it) }.forEach { day ->
-            println("$day ${kcal(d.dayKcal(day))}: " + d.entriesByDate[day].orEmpty().joinToString { "${it.title}=${kcal(it.kcal)}${if (it.pending) "(pending)" else ""}" })
-        }
-        assertFalse(d.entries.single { it.title == "coconut water" && it.date == LocalDate.parse("2026-12-17") }.pending)
-        assertFalse(d.entries.single { it.title == "ham sandwich" && it.date == LocalDate.parse("2026-12-18") }.pending)
+    /** Developer-only: the remodelled history (v0.4) loads, every food works out, and the days match the sheet. */
+    @Test fun theRemodelledHistoryLoads() {
+        val f = File("../private/gutbuster-v04.json"); val sheet = File("../private/gutbuster-import.json")
+        assumeTrue(f.exists() && sheet.exists())
+        val d = FakeRepo(Json.parseBackup(f.readText()).items).data.value
+        val incomplete = d.foods.filter { x -> x.made && (listOf<String?>(null) + x.variations.map { it.id }).any { d.per100(x, it) == null } }
+        assertTrue("incomplete: ${incomplete.map { it.name }}", incomplete.isEmpty())
+        val old = FakeRepo(Json.parseBackup(sheet.readText()).items).data.value
+        val changed = old.entriesByDate.keys.filter { day -> kotlin.math.abs(old.dayKcal(day) - d.dayKcal(day)) > 1 }
+        assertTrue("days changed: $changed", changed.all { it >= LocalDate.of(2026, 12, 17) })
+        val pk = d.foods.single { it.name == "pancakes" }
+        assertEquals("flour 2 : liquid 2 : egg 1 : fat ½", Calc.ratioCheck(d, pk)!!.text())
+        val banana = pk.variations.single { it.name == "banana choc chip" }
+        println("banana choc chip: " + Calc.ratioCheck(d, pk, banana.id)!!.text() + " extras " + Calc.ratioCheck(d, pk, banana.id)!!.extras)
+        assertTrue(d.entries.any { it.place == "Yamato" && it.items.size == 10 })
+        assertEquals(22, d.ratios.size)
+        assertTrue(Json.newOnly(Json.parseBackup(f.readText()), d).isEmpty())
     }
 }

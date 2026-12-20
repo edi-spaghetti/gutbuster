@@ -26,7 +26,42 @@ data class Profile(
 data class Item(
     val foodId: String?, val name: String, val grams: Double, val gramsText: String = "", val kcal: Double? = null,
     val variation: String? = null,
+    /** Its part in the recipe's ratio when it differs from the food's usual one (banana as the liquid); "extra" = not in the ratio. */
+    val role: String? = null,
 )
+
+/** One part of a ratio: "flour" 2. */
+data class RatioPart(val role: String, val parts: Double)
+
+/**
+ * What makes a thing that thing, by weight (Ruhlman's Ratio): pancake = flour 2 : liquid 2 : egg 1 : fat ½.
+ * A recipe can follow one; its ingredients fill the roles and anything else is an extra.
+ */
+data class Ratio(val id: String = newId(), val name: String, val parts: List<RatioPart>, val notes: String = "") {
+    val roles get() = parts.map { it.role }
+    fun text() = parts.joinToString(" : ") { "${it.role} ${frac(it.parts)}" }
+
+    companion object {
+        /** "flour 2, liquid 2, egg 1, fat ½" or "flour 2 : liquid 2" or "2 flour, 1 egg"; null if any part can't be read. */
+        fun parse(s: String): List<RatioPart>? {
+            val bits = s.split(',', ':', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+            if (bits.isEmpty()) return null
+            return bits.map { b ->
+                val m = Regex("""^(.*?)\s+([0-9.,/½¼¾⅓]+)$""").find(b) ?: Regex("""^([0-9.,/½¼¾⅓]+)\s+(.*)$""").find(b) ?: return null
+                val (x, y) = m.destructured
+                val (role, n) = if (x.firstOrNull()?.isDigit() == true || x.first() in "½¼¾⅓") y to x else x to y
+                RatioPart(role.trim().lowercase().ifEmpty { return null }, Expr.eval(n)?.takeIf { it > 0 } ?: return null)
+            }
+        }
+    }
+}
+
+/** 0.5 -> "½", 1.5 -> "1½", 0.25 -> "¼", else up to 2 decimals. */
+fun frac(x: Double): String {
+    val w = kotlin.math.floor(x).toInt(); val r = x - w
+    val f = when { kotlin.math.abs(r - 0.5) < 1e-6 -> "½"; kotlin.math.abs(r - 0.25) < 1e-6 -> "¼"; kotlin.math.abs(r - 0.75) < 1e-6 -> "¾"; else -> null }
+    return if (f != null) (if (w == 0) "" else w.toString()) + f else num(x, 2)
+}
 
 /** A cooking step: which components it uses (indexes into the items) and an optional picture file. */
 data class Step(val text: String, val items: List<Int> = emptyList(), val image: String? = null)
@@ -73,6 +108,10 @@ data class Food(
     val statedKcal: Double? = null,
     /** The version this one replaced (Cassoulet v1 -> v2). */
     val previous: String? = null,
+    /** Ingredients: its usual part in a ratio (flour, liquid, egg, fat, sugar...). */
+    val role: String = "",
+    /** Recipes: the ratio it follows. */
+    val ratio: String? = null,
 ) {
     val made get() = kind != Kind.INGREDIENT
     fun variation(id: String?) = id?.let { v -> variations.firstOrNull { it.id == v } }
@@ -126,7 +165,13 @@ data class Data(
     val weights: List<Weight> = emptyList(),
     val exercises: List<Exercise> = emptyList(),
     val dayNotes: List<DayNote> = emptyList(),
+    val ratios: List<Ratio> = emptyList(),
 ) {
+    val ratioById: Map<String, Ratio> by lazy { ratios.associateBy { it.id } }
+    /** Every role any ratio uses, in a sensible order. */
+    val roles: List<String> by lazy { ratios.flatMap { it.roles }.distinct() }
+    /** How often each food is used inside recipes and dishes. */
+    val componentUse: Map<String, Int> by lazy { foods.flatMap { f -> f.items.mapNotNull { it.foodId } }.groupingBy { it }.eachCount() }
     val foodById: Map<String, Food> by lazy { foods.associateBy { it.id } }
     val entriesByDate: Map<LocalDate, List<Entry>> by lazy { entries.groupBy { it.date } }
     private val per100Cache = HashMap<String, Double?>()
@@ -252,6 +297,36 @@ object Calc {
         }
         walk(f, grams, variation, emptySet())
         return out.values.sortedByDescending { it.kcal ?: Double.MAX_VALUE }
+    }
+
+    fun roleOf(i: Item, byId: Map<String, Food>): String = i.role ?: i.foodId?.let { byId[it] }?.role ?: ""
+
+    /** A recipe's own proportions set beside the ratio it follows, scaled to the same total; [extras] are the parts outside it. */
+    data class RatioCheck(val ratio: Ratio, val mine: List<Pair<String, Double>>, val extras: List<String>, val missing: List<String>) {
+        fun text() = mine.joinToString(" : ") { (r, x) -> "$r ${frac(Math.round(x * 20) / 20.0)}" }
+    }
+
+    fun ratioCheck(data: Data, f: Food, variation: String? = null, items: List<Item> = f.itemsFor(variation)): RatioCheck? {
+        val r = f.ratio?.let { data.ratioById[it] } ?: return null
+        val grams = LinkedHashMap<String, Double>(); val extras = mutableListOf<String>()
+        for (i in items) { val role = roleOf(i, data.foodById); if (role in r.roles) grams[role] = (grams[role] ?: 0.0) + i.grams else extras += i.name }
+        val mineSum = grams.values.sum()
+        val baseSum = r.parts.filter { it.role in grams }.sumOf { it.parts }
+        val k = if (mineSum > 0) baseSum / mineSum else 0.0
+        return RatioCheck(r, r.parts.map { it.role to (grams[it.role] ?: 0.0) * k }, extras, r.roles.filter { it !in grams })
+    }
+
+    /** The ingredient most used for a role, to start a recipe from a ratio with. */
+    fun defaultFor(data: Data, role: String): Food? =
+        data.foods.filter { !it.archived && !it.made && it.role == role }.maxByOrNull { (data.componentUse[it.id] ?: 0) * 1000 + (data.usage[it.id]?.count ?: 0) }
+
+    /** A batch of [total] grams in the ratio's proportions, one ingredient per role (swap them after). */
+    fun fromRatio(data: Data, r: Ratio, total: Double): List<Item> {
+        val sum = r.parts.sumOf { it.parts }
+        return r.parts.map { p ->
+            val f = defaultFor(data, p.role)
+            Item(f?.id, f?.name ?: p.role, Math.round(total * p.parts / sum * 10) / 10.0, role = if (f == null) p.role else null)
+        }
     }
 
     /** "Cassoulet" -> "Cassoulet v2", "Cassoulet v2" -> "Cassoulet v3". */

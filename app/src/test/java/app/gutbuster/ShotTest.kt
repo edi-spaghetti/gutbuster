@@ -21,13 +21,12 @@ class ShotTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun screens() {
-        val f = File("../private/gutbuster-import.json")
+        val f = File("../private/gutbuster-v04.json")
         assumeTrue(System.getenv("GUTBUSTER_SHOTS") != null && f.exists())
         val p = Json.parseBackup(f.readText())
         val dir = File("build/shots").apply { mkdirs() }
         Json.saveImages(p.images, File(dir, "img"))
-        val extra = File("../private/gutbuster-2026-12-18-19.json")
-        val repo = FakeRepo(p.items + if (extra.exists()) Json.parseBackup(extra.readText()).items else emptyList())
+        val repo = FakeRepo(p.items)
         compose.setContent { AppUi(repo, Actions(imageDir = File(dir, "img"))) }
         fun shot(n: String) {
             compose.waitForIdle()
@@ -36,23 +35,28 @@ class ShotTest {
             v.draw(android.graphics.Canvas(bmp))
             File(dir, "$n.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
-        shot("0-today19")
-        if (extra.exists()) { compose.onNodeWithText("cassoulet dinner").tap(); compose.onNodeWithText("cannelini beans", substring = true).tap(); shot("0-meal"); compose.onAllNodesWithText("‹ Back")[0].tap() }
-        compose.onNodeWithText("‹").tap(); compose.onNodeWithText("‹").tap()
-        shot("1-today")
-        compose.onNodeWithText("＋ Log food").tap(); shot("2-add")
-        compose.onNodeWithTag("search").performTextInput("chick"); shot("3-search")
-        compose.onNodeWithTag("search").performTextClearance()
-        compose.onNodeWithTag("search").performTextInput("I had 300g of roasted cabbage cassoulet (Byron Talbott) for dinner")
-        compose.onNodeWithTag("addlist").tap()
-        compose.onNodeWithText("roasted cabbage cassoulet", substring = true).tap(); shot("3b-breakdown")
+        compose.onNodeWithText("‹").tap()
+        shot("1-today19")
+        compose.onNodeWithText("Foods").tap()
+        compose.onNodeWithText("Ratios").tap(); shot("2-ratios")
+        compose.onNodeWithTag("ratios").performScrollToNode(hasText("pancake"))
+        compose.onNodeWithText("pancake").tap(); shot("3-ratio-pancake")
         compose.onAllNodesWithText("‹ Back")[0].tap()
-        compose.onNodeWithText("Foods").tap(); shot("4-foods")
-        compose.onNodeWithTag("foods").performScrollToNode(hasText("🍲 roasted cabbage cassoulet (Byron Talbott)"))
-        compose.onNodeWithText("🍲 roasted cabbage cassoulet (Byron Talbott)").tap(); shot("5-recipe")
-        compose.onNodeWithText("Cook step by step").tap(); shot("6-cook")
-        compose.onAllNodesWithText("‹ Back")[0].tap(); compose.onAllNodesWithText("‹ Back")[0].tap()
-        compose.onNodeWithText("Weight").tap(); shot("7-weight")
-        compose.onNodeWithText("More").tap(); shot("8-more")
+        compose.onNodeWithText("Recipes").tap()
+        compose.onNodeWithTag("foods").performScrollToNode(hasText("🍲 pancakes"))
+        compose.onNodeWithText("🍲 pancakes").tap(); shot("4-pancakes")
+        compose.onNodeWithText("banana choc chip").tap(); shot("5-pancakes-banana")
+        compose.onAllNodesWithText("‹ Back")[0].tap()
+        compose.onNodeWithTag("foods").performScrollToNode(hasText("🍲 toast"))
+        compose.onNodeWithText("🍲 toast").tap(); shot("6-toast")
+        compose.onAllNodesWithText("‹ Back")[0].tap()
+        compose.onNodeWithText("Dishes").tap(); shot("7-dishes")
+        compose.onNodeWithText("🍽️ cassoulet").tap(); shot("8-cassoulet")
+        compose.onAllNodesWithText("‹ Back")[0].tap()
+        compose.onNodeWithText("Restaurants").tap(); shot("9-restaurants")
+        compose.onNodeWithTag("foods").performScrollToNode(hasText("🏠 dragon roll · Yamato"))
+        compose.onNodeWithText("🏠 dragon roll · Yamato").tap(); shot("10-dragon-roll")
+        compose.onAllNodesWithText("‹ Back")[0].tap()
+        compose.onNodeWithText("More").tap(); shot("11-more")
     }
 }

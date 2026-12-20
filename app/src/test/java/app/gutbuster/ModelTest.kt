@@ -189,4 +189,31 @@ class ModelTest {
         assertEquals("k", said.items.single().foodId); assertEquals(300.0, said.items.single().grams, 1e-9)
         assertEquals("second breakfast", ListParser.parseMeal("rice 200 g for second breakfast", data).label)
     }
+
+    @Test fun ratiosParseAndCheckRecipes() {
+        val pancake = Ratio("pk", "pancake", Ratio.parse("flour 2, liquid 2, egg 1, fat ½")!!)
+        assertEquals("flour 2 : liquid 2 : egg 1 : fat ½", pancake.text())
+        assertEquals(Ratio.parse("flour 2 : liquid 2 : egg 1 : fat 0.5"), pancake.parts)
+        assertEquals(listOf(RatioPart("liquid", 3.0), RatioPart("flour", 1.0)), Ratio.parse("3 liquid, 1 flour"))
+        assertNull(Ratio.parse("flour two")); assertNull(Ratio.parse(""))
+        val flour = Food("f", "flour", 342.0, role = "flour"); val milk = Food("m", "milk", 66.0, role = "liquid")
+        val egg = Food("e", "eggs", 143.0, role = "egg"); val butter = Food("b", "butter", 746.0, role = "fat")
+        val banana = Food("ba", "bananas", 89.0); val chips = Food("c", "chocolate chips", 551.0)
+        // banana fills the liquid; chocolate chips are an extra
+        val rec = Food("r", "banana pancakes", kind = Kind.RECIPE, ratio = "pk", items = listOf(Item("f", "flour", 200.0), Item("ba", "bananas", 150.0, role = "liquid"),
+            Item("m", "milk", 50.0), Item("e", "eggs", 100.0), Item("b", "butter", 50.0), Item("c", "chocolate chips", 80.0)))
+        val data = Data(foods = listOf(flour, milk, egg, butter, banana, chips, rec), ratios = listOf(pancake))
+        val c = Calc.ratioCheck(data, rec)!!
+        assertEquals(listOf("flour" to 2.0, "liquid" to 2.0, "egg" to 1.0, "fat" to 0.5), c.mine.map { it.first to Math.round(it.second * 100) / 100.0 })
+        assertEquals(listOf("chocolate chips"), c.extras); assertTrue(c.missing.isEmpty())
+        assertEquals("flour 2 : liquid 2 : egg 1 : fat ½", c.text())
+        assertEquals(listOf("flour", "liquid", "egg", "fat"), data.roles)
+        // a batch from the ratio: 550 g = 200 : 200 : 100 : 50, using the ingredient that plays each role
+        val made = Calc.fromRatio(data, pancake, 550.0)
+        assertEquals(listOf("flour" to 200.0, "milk" to 200.0, "eggs" to 100.0, "butter" to 50.0), made.map { it.name to it.grams })
+        // a role nobody plays yet stays as a named gap to fill
+        val v = Calc.fromRatio(data, Ratio(name = "x", parts = listOf(RatioPart("acid", 1.0))), 10.0).single()
+        assertNull(v.foodId); assertEquals("acid", v.role)
+        assertNull(Calc.ratioCheck(data, flour))
+    }
 }

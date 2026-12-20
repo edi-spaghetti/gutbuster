@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
         write(it) { Json.backup(repo.data.value, Backups.images(this)) }
     }
     private val openBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) import(uri) }
+    private val openReplace = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) replace(uri) }
     private var imageDone: ((String) -> Unit)? = null
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         val done = imageDone; imageDone = null
@@ -53,6 +54,16 @@ class MainActivity : ComponentActivity() {
         toast("Imported ${items.size} new records" + if (items.size < p.items.size) " (${p.items.size - items.size} already here)" else "")
     } catch (e: Exception) { toast("Could not import: ${e.message}") }
 
+    /** Everything is replaced by the file (a copy of what was here is saved first, and can be restored from More). */
+    private fun replace(uri: Uri) = try {
+        val text = contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) }
+        val p = Json.parseBackup(text)
+        check(Backups.save(this, "before-replace")) { "could not back up the current data first" }
+        Json.saveImages(p.images, Backups.images(this))
+        repo.replaceAll(p.items)
+        toast("Replaced everything with ${p.items.size} records")
+    } catch (e: Exception) { toast("Could not replace: ${e.message}") }
+
     /** Pictures are copied in, shrunk to 1080 px, so they survive the original being deleted and fit in backups. */
     private fun storeImage(uri: Uri): String {
         val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
@@ -75,6 +86,7 @@ class MainActivity : ComponentActivity() {
             exportCsv = { saveCsv.launch("gutbuster-log-${LocalDate.now()}.csv") },
             backup = { saveBackup.launch("gutbuster-backup-${LocalDate.now()}.json") },
             import = { openBackup.launch(arrayOf("*/*")) },
+            replaceAll = { openReplace.launch(arrayOf("*/*")) },
             pickImage = { done -> imageDone = done; pickImage.launch("image/*") },
             imageDir = Backups.images(this),
             restore = { f -> try { Backups.restore(this, repo, f); toast("Restored") } catch (e: Exception) { toast("Could not restore: ${e.message}") } },
@@ -91,7 +103,7 @@ class MainActivity : ComponentActivity() {
 }
 
 class Actions(
-    val exportCsv: () -> Unit = {}, val backup: () -> Unit = {}, val import: () -> Unit = {},
+    val exportCsv: () -> Unit = {}, val backup: () -> Unit = {}, val import: () -> Unit = {}, val replaceAll: () -> Unit = {},
     val pickImage: ((String) -> Unit) -> Unit = {}, val imageDir: File? = null,
     val restore: (File) -> Unit = {}, val backups: () -> List<File> = { emptyList() }, val backupError: () -> String = { "" },
 )
@@ -104,6 +116,7 @@ sealed interface Page {
     data class ViewFood(val id: String) : Page
     data class Cook(val id: String, val factor: Double, val variation: String? = null) : Page
     class EditVariation(val food: String, val variation: String?) : Page { var draft: VariationDraft? = null }
+    class EditRatio(val ratio: Ratio) : Page { var draft: RatioDraft? = null }
 }
 
 val Accent = Color(0xFFB5532C)
@@ -143,6 +156,7 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
                             // a new version opens in place of the old one
                             fs.firstOrNull { it.previous == f.id }?.let { n -> nav.close(); nav.open(Page.ViewFood(n.id)) }
                         }, nav) } ?: SideEffect { nav.close() }
+                        is Page.EditRatio -> RatioForm(data, top, save = { save(listOf(it)); nav.close() }, delete = { repo.delete(it); nav.close() }, nav)
                     }
                 }
             } else Scaffold(Modifier.systemBarsPadding(), bottomBar = {

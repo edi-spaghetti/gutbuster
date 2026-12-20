@@ -200,12 +200,19 @@ fun MoreScreen(data: Data, save: (List<Any>) -> Unit, actions: Actions) {
 
             Text("Your data", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleLarge)
             Text("${data.entries.size} logs · " + Kind.made.plus(Kind.INGREDIENT).joinToString(" · ") { k -> "${data.foods.count { it.kind == k && !it.archived }} ${Kind.label(k).lowercase()}s" } + " · " +
-                "${data.weights.size} weigh-ins · ${data.exercises.size} exercise sessions", style = MaterialTheme.typography.bodySmall)
+                "${data.ratios.size} ratios · ${data.weights.size} weigh-ins · ${data.exercises.size} exercise sessions", style = MaterialTheme.typography.bodySmall)
             Text("Everything lives only on this phone. Save a backup somewhere safe (Drive, email to yourself) now and then.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(actions.backup, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Save a full backup") }
             OutlinedButton(actions.import, Modifier.fillMaxWidth()) { Text("Import a backup or sheet export (adds what's missing)") }
             OutlinedButton(actions.exportCsv, Modifier.fillMaxWidth()) { Text("Export food log as CSV") }
+            var replacing by remember { mutableStateOf(false) }
+            if (!replacing) OutlinedButton({ replacing = true }, Modifier.fillMaxWidth()) { Text("Replace everything with a file…") }
+            else Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Wipe this phone's data and load a file? A copy is kept below.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = Amber)
+                TextButton({ replacing = false; actions.replaceAll() }) { Text("Choose file") }
+                TextButton({ replacing = false }) { Text("No") }
+            }
             Text("Automatic copies on this phone", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
             actions.backupError().takeIf { it.isNotBlank() }?.let { Text("Last automatic backup failed: $it", color = Amber) }
         }
