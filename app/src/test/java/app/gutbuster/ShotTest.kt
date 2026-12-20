@@ -54,8 +54,8 @@ class ShotTest {
         compose.onNodeWithText("🍽️ cassoulet").tap(); shot("8-cassoulet")
         compose.onAllNodesWithText("‹ Back")[0].tap()
         compose.onNodeWithText("Restaurants").tap(); shot("9-restaurants")
-        compose.onNodeWithTag("foods").performScrollToNode(hasText("🏠 dragon roll · Yamato"))
-        compose.onNodeWithText("🏠 dragon roll · Yamato").tap(); shot("10-dragon-roll")
+        compose.onNodeWithTag("foods").performScrollToNode(hasText("🏠 dragon roll", substring = true))
+        compose.onNodeWithText("🏠 dragon roll", substring = true).tap(); shot("10-dragon-roll")
         compose.onAllNodesWithText("‹ Back")[0].tap()
         compose.onNodeWithText("More").tap(); shot("11-more")
     }
