@@ -111,7 +111,7 @@ class UpdateUi(
         if (!quiet) status = "Checking…"
         try {
             release = check()
-            status = if (release == null) "Up to date" else ""
+            status = if (release == null) "Up to date: $version is the newest version" else ""
         } catch (e: Exception) {
             status = if (quiet) "" else "Could not reach robobutler (is Tailscale on?)"
         } finally { busy = false }
