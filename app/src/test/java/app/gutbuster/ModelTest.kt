@@ -238,3 +238,12 @@ class SearchTest {
         assertFalse(Search.matches(food("toast"), "rjm"))
     }
 }
+
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+class UpdatesTest {
+    @Test fun releaseFileParses() {
+        val r = Updates.parse("""{"versionCode":7,"versionName":"0.7","apk":"Gutbuster-v0.7.apk","sha256":"ABC123","notes":"New things"}""")
+        assertEquals(Release(7, "0.7", "Gutbuster-v0.7.apk", "abc123", "New things"), r)
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", Updates.sha256("abc".toByteArray()))
+    }
+}

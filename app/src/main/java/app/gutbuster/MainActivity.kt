@@ -92,6 +92,7 @@ class MainActivity : ComponentActivity() {
             restore = { f -> try { Backups.restore(this, repo, f); toast("Restored") } catch (e: Exception) { toast("Could not restore: ${e.message}") } },
             backups = { Backups.list(this) },
             backupError = { Backups.lastError(this) },
+            updates = UpdateUi.real(this),
         )
         setContent { AppUi(repo, actions) }
     }
@@ -106,6 +107,7 @@ class Actions(
     val exportCsv: () -> Unit = {}, val backup: () -> Unit = {}, val import: () -> Unit = {}, val replaceAll: () -> Unit = {},
     val pickImage: ((String) -> Unit) -> Unit = {}, val imageDir: File? = null,
     val restore: (File) -> Unit = {}, val backups: () -> List<File> = { emptyList() }, val backupError: () -> String = { "" },
+    val updates: UpdateUi = UpdateUi(),
 )
 
 /** Pages that open over the tabs. Forms keep their state (draft) on the page, so it survives a page opened on top. */
@@ -132,6 +134,8 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
     else lightColorScheme(primary = Accent, secondaryContainer = Color(0xFFF6DDD0))
     val save: (List<Any>) -> Unit = { repo.put(it) }
     // Fill in entries the foods can now answer (a weight and a matching food), as the sheet's lookup did.
+    // Look for a newer version once per start; silent when robobutler can't be reached.
+    LaunchedEffect(Unit) { actions.updates.refresh(quiet = true) }
     LaunchedEffect(data) { Calc.fillIns(data).takeIf { it.isNotEmpty() }?.let { repo.put(it) } }
     val nav = Nav(open = { stack.add(it) }, close = { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) })
 
@@ -159,7 +163,7 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
                         is Page.EditRatio -> RatioForm(data, top, save = { save(listOf(it)); nav.close() }, delete = { repo.delete(it); nav.close() }, nav)
                     }
                 }
-            } else Scaffold(Modifier.systemBarsPadding(), bottomBar = {
+            } else Scaffold(Modifier.systemBarsPadding(), topBar = { UpdateBar(actions.updates) }, bottomBar = {
                 NavigationBar {
                     listOf("Today" to "🍽️", "Foods" to "🥕", "Weight" to "⚖️", "Exercise" to "🏃", "More" to "⚙️").forEachIndexed { i, (label, icon) ->
                         NavigationBarItem(tab == i, { tab = i }, { Text(icon) }, label = { Text(label) })

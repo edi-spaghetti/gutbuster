@@ -1,11 +1,15 @@
+import java.util.Properties
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+// Where the app looks for updates: kept in local.properties (not in git) as gutbuster.updateUrl. Empty = no update checks.
+val updateUrl = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
+    .getProperty("gutbuster.updateUrl", "")
 android {
     namespace = "app.gutbuster"
     compileSdk = 34
-    defaultConfig { applicationId = "app.gutbuster"; minSdk = 26; targetSdk = 34; versionCode = 5; versionName = "0.5" }
+    defaultConfig { applicationId = "app.gutbuster"; minSdk = 26; targetSdk = 34; versionCode = 6; versionName = "0.6"; buildConfigField("String", "UPDATE_URL", "\"$updateUrl\"") }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
     testOptions { unitTests.isIncludeAndroidResources = true; unitTests.all { it.maxHeapSize = "2g" } }
 }

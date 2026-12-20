@@ -198,6 +198,8 @@ fun MoreScreen(data: Data, save: (List<Any>) -> Unit, actions: Actions) {
             Row { listOf(1.2, 1.375, 1.55, 1.725, 1.9).forEach { f -> FilterChip(factor == f, { factor = f }, { Text(num(f, 3)) }, Modifier.padding(end = 4.dp)) } }
             Button({ save(listOf(p)) }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = changed) { Text(if (changed) "Save profile" else "Saved") }
 
+            UpdateSection(actions.updates)
+
             Text("Your data", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleLarge)
             Text("${data.entries.size} logs · " + Kind.made.plus(Kind.INGREDIENT).joinToString(" · ") { k -> "${data.foods.count { it.kind == k && !it.archived }} ${Kind.label(k).lowercase()}s" } + " · " +
                 "${data.ratios.size} ratios · ${data.weights.size} weigh-ins · ${data.exercises.size} exercise sessions", style = MaterialTheme.typography.bodySmall)

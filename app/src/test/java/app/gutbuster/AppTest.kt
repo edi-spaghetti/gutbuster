@@ -144,6 +144,29 @@ class AppTest {
         assertNotNull(l)
     }
 
+    @Test fun aNewerVersionIsOfferedAndInstalled() {
+        val r = Release(99, "9.9", "Gutbuster-v9.9.apk", "00", "Better things")
+        var installed: Release? = null
+        val u = UpdateUi("0.6", check = { r }, install = { installed = it })
+        compose.setContent { AppUi(FakeRepo(sample()), Actions(updates = u)) }
+        compose.onNodeWithText("Gutbuster 9.9 is ready").assertExists()
+        compose.onNodeWithText("Better things").assertExists()
+        compose.onNodeWithText("Update").tap()
+        compose.waitUntil(3000) { installed != null }
+        assertEquals(r, installed)
+        compose.onNodeWithText("Installing", substring = true).assertExists()
+    }
+
+    @Test fun noBarWhenUpToDateOrUnreachable() {
+        val u = UpdateUi("0.6", check = { throw java.io.IOException("offline") })
+        compose.setContent { AppUi(FakeRepo(sample()), Actions(updates = u)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("updatebar").assertDoesNotExist()
+        compose.onNodeWithText("More").tap()
+        compose.onNodeWithText("Check for updates").performScrollTo().tap()
+        compose.waitUntil(3000) { u.status.startsWith("Could not reach") }
+    }
+
     @Test fun todayShowsTotalsAndLoggingAFoodUpdatesThem() {
         val repo = FakeRepo(sample())
         compose.setContent { AppUi(repo) }

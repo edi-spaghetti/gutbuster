@@ -27,7 +27,8 @@ class ShotTest {
         val dir = File("build/shots").apply { mkdirs() }
         Json.saveImages(p.images, File(dir, "img"))
         val repo = FakeRepo(p.items)
-        compose.setContent { AppUi(repo, Actions(imageDir = File(dir, "img"))) }
+        val u = UpdateUi("0.6", check = { Release(7, "0.7", "x.apk", "00", "Barcode scanning and a weekly chart") })
+        compose.setContent { AppUi(repo, Actions(imageDir = File(dir, "img"), updates = u)) }
         fun shot(n: String) {
             compose.waitForIdle()
             val v = compose.activity.window.decorView
@@ -58,5 +59,6 @@ class ShotTest {
         compose.onNodeWithText("🏠 dragon roll", substring = true).tap(); shot("10-dragon-roll")
         compose.onAllNodesWithText("‹ Back")[0].tap()
         compose.onNodeWithText("More").tap(); shot("11-more")
+        compose.onNodeWithText("Check for updates").performScrollTo(); shot("12-more-app")
     }
 }
