@@ -1,6 +1,8 @@
 package app.gutbuster
 
 import androidx.compose.ui.test.*
+import app.common.updater.Release
+import app.common.updater.UpdateUi
 import androidx.compose.ui.test.junit4.createComposeRule
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -147,7 +149,7 @@ class AppTest {
     @Test fun aNewerVersionIsOfferedAndInstalled() {
         val r = Release(99, "9.9", "Gutbuster-v9.9.apk", "00", "Better things")
         var installed: Release? = null
-        val u = UpdateUi("0.6", check = { r }, install = { installed = it })
+        val u = UpdateUi("Gutbuster", "0.6", check = { r }, install = { installed = it })
         compose.setContent { AppUi(FakeRepo(sample()), Actions(updates = u)) }
         compose.onNodeWithText("Gutbuster 9.9 is ready").assertExists()
         compose.onNodeWithText("Better things").assertExists()
@@ -158,7 +160,7 @@ class AppTest {
     }
 
     @Test fun noBarWhenUpToDateOrUnreachable() {
-        val u = UpdateUi("0.6", check = { throw java.io.IOException("offline") })
+        val u = UpdateUi("Gutbuster", "0.6", check = { throw java.io.IOException("offline") })
         compose.setContent { AppUi(FakeRepo(sample()), Actions(updates = u)) }
         compose.waitForIdle()
         compose.onNodeWithTag("updatebar").assertDoesNotExist()

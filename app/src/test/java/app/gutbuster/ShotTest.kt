@@ -27,7 +27,7 @@ class ShotTest {
         val dir = File("build/shots").apply { mkdirs() }
         Json.saveImages(p.images, File(dir, "img"))
         val repo = FakeRepo(p.items)
-        val u = UpdateUi("0.6", check = { Release(7, "0.7", "x.apk", "00", "Barcode scanning and a weekly chart") })
+        val u = app.common.updater.UpdateUi("Gutbuster", "0.6", check = { app.common.updater.Release(7, "0.7", "x.apk", "00", "Barcode scanning and a weekly chart") })
         compose.setContent { AppUi(repo, Actions(imageDir = File(dir, "img"), updates = u)) }
         fun shot(n: String) {
             compose.waitForIdle()

@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import app.common.updater.UpdateBar
+import app.common.updater.UpdateUi
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -92,7 +94,7 @@ class MainActivity : ComponentActivity() {
             restore = { f -> try { Backups.restore(this, repo, f); toast("Restored") } catch (e: Exception) { toast("Could not restore: ${e.message}") } },
             backups = { Backups.list(this) },
             backupError = { Backups.lastError(this) },
-            updates = UpdateUi.real(this),
+            updates = UpdateUi.real(this, "Gutbuster", BuildConfig.UPDATE_URL, server = "robobutler"),
         )
         setContent { AppUi(repo, actions) }
     }

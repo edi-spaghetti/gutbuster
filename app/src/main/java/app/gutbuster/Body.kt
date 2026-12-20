@@ -1,5 +1,6 @@
 package app.gutbuster
 
+import app.common.updater.UpdateSection
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*

@@ -14,3 +14,6 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Gutbuster"
 include(":app")
+// Shared in-app updater (android-common next to this repo).
+include(":updater")
+project(":updater").projectDir = file("../android-common/updater")
