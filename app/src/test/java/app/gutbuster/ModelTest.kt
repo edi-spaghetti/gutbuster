@@ -217,3 +217,24 @@ class ModelTest {
         assertNull(Calc.ratioCheck(data, flour))
     }
 }
+
+class SearchTest {
+    private fun food(name: String) = Food(id = name, name = name, kind = Kind.INGREDIENT)
+
+    @Test fun chineseNamesMatchTheirPinyin() {
+        val f = food("肉夹馍")
+        assertTrue(Search.matches(f, "roujiamo"))
+        assertTrue(Search.matches(f, "rou jia mo"))
+        assertTrue(Search.matches(f, "rjm"))
+        assertTrue(Search.matches(f, "肉夹"))
+        assertTrue(Search.startsWith(f, "rouj"))
+        assertFalse(Search.matches(f, "dumpling"))
+        assertTrue(Search.matches(food("茄夹"), "qiejia"))
+        assertTrue(Search.matches(food("牛肉酸辣馄饨"), "huntun"))
+    }
+
+    @Test fun englishNamesAreUnchanged() {
+        assertEquals("toast ", Search.key("toast"))
+        assertFalse(Search.matches(food("toast"), "rjm"))
+    }
+}

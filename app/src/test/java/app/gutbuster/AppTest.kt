@@ -309,6 +309,10 @@ class AppTest {
         val d = FakeRepo(Json.parseBackup(f.readText()).items).data.value
         val incomplete = d.foods.filter { x -> x.made && (listOf<String?>(null) + x.variations.map { it.id }).any { d.per100(x, it) == null } }
         assertTrue("incomplete: ${incomplete.map { it.name }}", incomplete.isEmpty())
+        d.foods.filter { !it.archived && Pinyin.hasHanzi(it.name) }.forEach { x ->
+            val py = Pinyin.syllables(x.name).joinToString("")
+            assertTrue("pinyin search misses ${x.name} ($py)", x in suggestions(d, py, 400))
+        }
         val old = FakeRepo(Json.parseBackup(sheet.readText()).items).data.value
         val changed = old.entriesByDate.keys.filter { day -> kotlin.math.abs(old.dayKcal(day) - d.dayKcal(day)) > 1 }
         assertTrue("days changed: $changed", changed.all { it >= LocalDate.of(2026, 12, 17) })

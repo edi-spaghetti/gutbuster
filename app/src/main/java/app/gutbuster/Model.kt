@@ -544,7 +544,7 @@ object ListParser {
         data.foodByName[n + "s"]?.let { return it }
         val words = n.split(" ").filter { it.length > 2 }
         if (words.isEmpty()) return null
-        return data.foods.filter { f -> !f.archived && words.all { w -> f.name.lowercase().contains(w) } }
+        return data.foods.filter { f -> !f.archived && words.all { w -> Search.key(f.name).contains(w) } }
             .maxWithOrNull(compareBy<Food> { data.usage[it.id]?.count ?: 0 }.thenByDescending { -it.name.length })
     }
 }

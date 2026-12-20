@@ -132,8 +132,8 @@ fun suggestions(data: Data, q: String, limit: Int = 40, exclude: (Food) -> Boole
         .filter { it in live }.take(limit)
     val use = { f: Food -> data.usage[f.id]?.count ?: 0 }
     val words = t.split(" ").filter { it.isNotBlank() }
-    return live.filter { f -> val n = (f.name + " " + f.place).lowercase(); words.all { n.contains(it) } }
-        .sortedWith(compareBy<Food> { !it.name.lowercase().startsWith(t) }.thenByDescending(use).thenBy { it.name.length }).take(limit)
+    return live.filter { f -> val n = Search.key(f); words.all { n.contains(it) } }
+        .sortedWith(compareBy<Food> { !Search.startsWith(it, t) }.thenByDescending(use).thenBy { it.name.length }).take(limit)
 }
 
 @Composable

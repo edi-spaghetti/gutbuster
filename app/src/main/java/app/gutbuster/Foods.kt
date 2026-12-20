@@ -38,7 +38,7 @@ fun FoodsScreen(data: Data, nav: Nav) {
     val kind = Filters[filter].second
     val words = q.trim().lowercase().split(" ").filter { it.isNotBlank() }
     val shown = data.foods.filter { f ->
-        (kind == null || f.kind == kind) && words.all { (f.name + " " + f.place).lowercase().contains(it) } && (!f.archived || q.isNotBlank())
+        (kind == null || f.kind == kind) && words.all { Search.key(f).contains(it) } && (!f.archived || q.isNotBlank())
     }.let { l -> if (kind == Kind.RESTAURANT) l.sortedWith(compareBy({ it.place.lowercase() }, { it.name.lowercase() })) else l }
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Search ${data.foods.count { !it.archived }} foods") }, singleLine = true)
@@ -365,7 +365,7 @@ fun FoodPicker(data: Data, exclude: String?, pick: (Food) -> Unit, cancel: () ->
             val skip = { f: Food -> exclude != null && data.contains(f, exclude) }
             val words = q.lowercase().split(" ").filter { it.length > 2 }
             val found = suggestions(data, q, 8, skip).ifEmpty { if (words.isEmpty()) emptyList() else
-                data.foods.filter { f -> !f.archived && !skip(f) && words.any { f.name.lowercase().contains(it) } }.take(8) }
+                data.foods.filter { f -> !f.archived && !skip(f) && words.any { Search.key(f).contains(it) } }.take(8) }
             found.forEach { f ->
                 Text(foodLabel(f) + "  ·  ${kcal(data.per100(f))}/100g", Modifier.fillMaxWidth().clickable { pick(f) }.padding(vertical = 8.dp))
             }
