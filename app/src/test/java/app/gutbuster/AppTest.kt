@@ -160,6 +160,39 @@ class AppTest {
         assertEquals(listOf(p), renamePlace(data, "Noodle Bar", p))
     }
 
+    @Test fun renamingAFoodRenamesItInTheLogAndRecipes() {
+        val data = FakeRepo(sample() + Entry(date = today, items = listOf(Item("oats", "porridge oats", 40.0, "", 150.0)))).data.value
+        val oats = data.foodById["oats"]!!
+        val out = followRenames(data, listOf(oats.copy(name = "Jordans porridge oats", brand = "Jordans")))
+        val moved = out.filterIsInstance<Entry>().map { it.items.single() }
+        assertEquals(2, moved.size); assertTrue(moved.all { it.name == "Jordans porridge oats" })
+        assertEquals(setOf(150.0, 525.0), moved.map { it.kcal }.toSet())
+        assertTrue(out.filterIsInstance<Food>().first { it.id == "porridge" }.items.any { it.name == "Jordans porridge oats" })
+        assertEquals(listOf(oats), followRenames(data, listOf(oats)))
+    }
+
+    /** Some past meals of a generic food were really a named product: they are moved from the food's page. */
+    @Test fun pastMealsAreMovedToANamedProduct() {
+        val crisps = Food("cr", "crisps", 520.0)
+        val tyrrells = Food("ty", "Tyrrell's lightly sea salted crisps", 500.0, brand = "Tyrrell's")
+        val old = Entry("e1", today.minusDays(3), listOf(Item("cr", "crisps", 40.0, "", 208.0)))
+        val keep = Entry("e2", today.minusDays(1), listOf(Item("cr", "crisps", 30.0, "", 156.0), Item("milk", "whole milk", 200.0, "", 132.0)))
+        val repo = FakeRepo(sample() + crisps + tyrrells + old + keep)
+        compose.setContent { AppUi(repo) }
+        compose.onNodeWithText("Foods").tap()
+        compose.onNodeWithText("crisps").tap()
+        compose.onNodeWithTag("pastmeals").tap()
+        compose.onNodeWithTag("pick").performTextReplacement("tyrrells")
+        compose.onNodeWithText("Tyrrell's lightly sea salted crisps", substring = true).tap()
+        compose.onNodeWithText("2 of 2 meals · 364 → 350 kcal").assertExists()
+        compose.onNodeWithText("whole milk", substring = true).tap()
+        compose.onNodeWithTag("domove").tap()
+        val es = repo.data.value.entries.associateBy { it.id }
+        assertEquals(Item("ty", "Tyrrell's lightly sea salted crisps", 40.0, "", 200.0), es["e1"]!!.items.single())
+        assertEquals("cr", es["e2"]!!.items[0].foodId)
+        assertEquals(132.0, es["e2"]!!.items[1].kcal)
+    }
+
     @Test fun replaceAllWipesWhatWasThere() {
         val repo = FakeRepo(sample())
         val other = listOf(Food("x", "kimchi", 15.0), Ratio("r", "bread", listOf(RatioPart("flour", 5.0), RatioPart("liquid", 3.0))))

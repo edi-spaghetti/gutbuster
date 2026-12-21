@@ -293,6 +293,7 @@ fun FoodForm(data: Data, page: Page.EditFood, actions: Actions, save: (List<Food
                 items(Kind.made) { k -> FilterChip(d.kind == k, { d.kind = k }, { Text(Kind.label(k)) }, Modifier.padding(end = 6.dp)) }
             }
             OutlinedTextField(d.name, { d.name = it }, Modifier.fillMaxWidth().testTag("name"), label = { Text("Name") }, singleLine = true)
+            if (existing && !made) PastMealsLink(data, food, nav)
             if (d.kind == Kind.RESTAURANT) {
                 OutlinedTextField(d.place, { d.place = it }, Modifier.fillMaxWidth().testTag("dishplace"),
                     label = { Text("Restaurant or shop") }, singleLine = true, isError = d.place.isBlank())
@@ -541,6 +542,7 @@ fun FoodView(data: Data, f: Food, nav: Nav) {
                 }
                 OutlinedButton({ nav.open(Page.Meal(LocalDate.now(), food = f.id)) }, Modifier.weight(1f)) { Text("Log some") }
             }
+            PastMealsLink(data, f, nav)
             if (f.kind != Kind.RESTAURANT) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Scale ", style = MaterialTheme.typography.titleMedium)

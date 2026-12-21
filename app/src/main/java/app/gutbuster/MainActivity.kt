@@ -158,6 +158,7 @@ sealed interface Page {
     class EditRatio(val ratio: Ratio) : Page { var draft: RatioDraft? = null }
     class EditPlace(val place: Place) : Page { var draft: PlaceDraft? = null }
     class LinkPlace(val shared: MapsLink.Shared) : Page
+    data class MoveLog(val id: String) : Page
 }
 
 val Accent = Color(0xFFB5532C)
@@ -191,7 +192,7 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
                     when (top) {
                         is Page.Meal -> MealForm(data, top, actions, save = { save(listOf(it) + data.newPlace(it.place)); nav.close() }, delete = { repo.delete(it); nav.close() }, nav)
                         is Page.EditFood -> FoodForm(data, top, actions, save = { fs ->
-                            save(fs + fs.flatMap { data.newPlace(it.place) }.distinctBy { it.name.lowercase() }); nav.close()
+                            save(followRenames(data, fs) + fs.flatMap { data.newPlace(it.place) }.distinctBy { it.name.lowercase() }); nav.close()
                             val next = fs.firstOrNull { it.previous == top.food.id }
                             if (next != null && stack.lastOrNull() == Page.ViewFood(top.food.id)) { nav.close(); nav.open(Page.ViewFood(next.id)) }
                             top.then?.invoke(next ?: fs.first())
@@ -205,6 +206,7 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
                         }, nav) } ?: SideEffect { nav.close() }
                         is Page.EditPlace -> PlaceForm(data, top, actions, save = { save(it); nav.close() }, delete = { repo.delete(it); nav.close() }, nav)
                         is Page.LinkPlace -> LinkPlaceForm(data, top, actions.mapsWaiting(), save = { save(it); nav.close() }, nav)
+                        is Page.MoveLog -> data.foodById[top.id]?.let { MoveLogForm(data, it, save = { es -> save(es); nav.close() }, nav) } ?: SideEffect { nav.close() }
                         is Page.EditRatio -> RatioForm(data, top, save = { save(listOf(it)); nav.close() }, delete = { repo.delete(it); nav.close() }, nav)
                     }
                 }
