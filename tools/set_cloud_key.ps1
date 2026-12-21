@@ -31,8 +31,10 @@ $key = $key.Trim()
 if ($key -notmatch '^sk-ant-[A-Za-z0-9_\-]+$') { Write-Host "The stored value doesn't look like an Anthropic API key (sk-ant-...). Store it again."; exit 1 }
 
 # Windows PowerShell mangles double quotes in arguments to ssh, so the server-side script travels base64-encoded
-$script = 'umask 077; read -r k; k=$(printf %s "$k" | tr -d "\r"); printf "ANTHROPIC_API_KEY=%s\n" "$k" | sudo tee /etc/gutbuster-parse.env >/dev/null && sudo chmod 600 /etc/gutbuster-parse.env && sudo systemctl restart gutbuster-parse && echo saved'
+$script = 'umask 077; read -r k; k=$(printf %s "$k" | tr -d "\r\357\273\277"); printf "ANTHROPIC_API_KEY=%s\n" "$k" | sudo tee /etc/gutbuster-parse.env >/dev/null && sudo chmod 600 /etc/gutbuster-parse.env && sudo systemctl restart gutbuster-parse && echo saved'
 $remote = 'eval $(echo ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($script)) + ' | base64 -d)'
+# no byte-order mark in front of what is piped to ssh (a BOM made the first key invalid)
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 $out = $key | ssh -o ConnectTimeout=10 $Server $remote
 $key = $null
 if ($out -match 'saved') { Write-Host "Key saved on $Server and the reader restarted." } else { Write-Host "Saving on $Server failed: $out"; exit 1 }
