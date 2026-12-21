@@ -8,7 +8,7 @@ val parseUrl = localProps.getProperty("parse.url", "")
 android {
     namespace = "app.gutbuster"
     compileSdk = 34
-    defaultConfig { applicationId = "app.gutbuster"; minSdk = 26; targetSdk = 34; versionCode = 14; versionName = "0.14"; buildConfigField("String", "UPDATE_URL", "\"$updateUrl\""); buildConfigField("String", "PARSE_URL", "\"$parseUrl\"") }
+    defaultConfig { applicationId = "app.gutbuster"; minSdk = 26; targetSdk = 34; versionCode = 15; versionName = "0.15"; buildConfigField("String", "UPDATE_URL", "\"$updateUrl\""); buildConfigField("String", "PARSE_URL", "\"$parseUrl\"") }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
@@ -20,6 +20,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.0")
     implementation(project(":updater"))
+    // Google code scanner: Play services shows the camera, so the app needs no camera permission.
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.12.2")
     testImplementation(platform("androidx.compose:compose-bom:2024.06.00"))

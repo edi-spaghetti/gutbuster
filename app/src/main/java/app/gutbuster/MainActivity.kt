@@ -26,6 +26,11 @@ import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.time.LocalDate
 import kotlin.concurrent.thread
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
 class MainActivity : ComponentActivity() {
     private val shared = MutableStateFlow<MapsLink.Shared?>(null)
@@ -111,6 +116,7 @@ class MainActivity : ComponentActivity() {
             shared = shared,
             clearShared = { shared.value = null },
             readText = BuildConfig.PARSE_URL.takeIf { it.isNotBlank() }?.let { u -> { t: String, foods: List<String> -> AiReader.read(u, t, foods) } },
+            scan = ::scanBarcode,
             offSearch = { q -> if (q.trim().all { it.isDigit() } && q.trim().length >= 8) listOfNotNull(OpenFoodFacts.byBarcode(q)) else OpenFoodFacts.search(q) },
         )
         setContent { AppUi(repo, actions) }
@@ -120,6 +126,22 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleShare(intent)
+    }
+
+    /** Google's code scanner (Play services shows the camera); [done] gets the barcode, or null if cancelled or it failed. */
+    private fun scanBarcode(done: (String?) -> Unit) {
+        val opts = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_EAN_13, Barcode.FORMAT_EAN_8, Barcode.FORMAT_UPC_A, Barcode.FORMAT_UPC_E).build()
+        val scanner = GmsBarcodeScanning.getClient(this, opts)
+        scanner.startScan()
+            .addOnSuccessListener { b -> done(b.rawValue?.trim()?.takeIf { it.isNotEmpty() }) }
+            .addOnCanceledListener { done(null) }
+            .addOnFailureListener { e ->
+                done(null)
+                // the scanner comes from Play services, which may still be fetching it
+                ModuleInstall.getClient(this).installModules(ModuleInstallRequest.newBuilder().addApi(scanner).build())
+                toast("Couldn't scan (${e.message}). If Google is still fetching the scanner, try again in a minute.")
+            }
     }
 
     /** A place shared from Google Maps (Share > Gutbuster) is linked to one of your places. */
@@ -146,6 +168,8 @@ class Actions(
     val shared: StateFlow<MapsLink.Shared?> = MutableStateFlow(null), val clearShared: () -> Unit = {},
     /** Open Food Facts: a name, or a barcode. Blocks; called off the main thread. */
     val offSearch: (String) -> List<OffProduct> = { emptyList() },
+    /** Scan a barcode with the camera: the callback gets the code, or null. Null when the phone can't. */
+    val scan: (((String?) -> Unit) -> Unit)? = null,
     /** Read with AI on the home server (text, your foods); null when the app was built without its address. Blocks; off the main thread. */
     val readText: ((String, List<String>) -> List<AiReader.Line>)? = null,
 )

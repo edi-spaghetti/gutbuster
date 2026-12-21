@@ -128,6 +128,33 @@ class AppTest {
         assertEquals(f.id, ListParser.match("Tyrrell's crisps", repo.data.value)?.id)
     }
 
+    /** A scanned barcode adds the product saved with it; an unknown one is looked up and saved as a new product, then added. */
+    @Test fun aScannedBarcodeIsLogged() {
+        val truffles = Food("lindt", "Lindt Lindor milk truffles", 625.0, brand = "Lindt", barcode = "0012345678905", portions = listOf(Portion("truffle", 12.5)))
+        val repo = FakeRepo(sample() + truffles)
+        val codes = ArrayDeque(listOf("012345678905", "5060042641789"))     // the UPC of the saved EAN, then one never seen
+        var asked = ""
+        val off = OffProduct("5060042641789", "Hand-Cooked English Crisps Naked (No Salt)", "Tyrrell's", "150 g", "1 portion (30 g)", 503.0, emptyMap())
+        compose.setContent { AppUi(repo, Actions(scan = { done -> done(codes.removeFirst()) }, offSearch = { q -> asked = q; listOf(off) })) }
+        compose.onNodeWithText("＋ Log food").tap()
+        compose.onNodeWithTag("scan").tap()
+        compose.onNodeWithTag("amount0").performTextInput("2 truffles")
+        assertEquals(2, compose.onAllNodesWithText("156 kcal").fetchSemanticsNodes().size)   // item and total: 25 g at 625
+        compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("scan"))
+        compose.onNodeWithTag("scan").tap()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Tyrrell's Hand-Cooked English Crisps Naked (No Salt)").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("5060042641789", asked)
+        compose.onNodeWithTag("savefood").tap()
+        val crisps = repo.data.value.foods.single { it.barcode == "5060042641789" }
+        assertEquals("Tyrrell's", crisps.brand); assertEquals(503.0, crisps.kcalPer100!!, 0.0)
+        compose.onNodeWithTag("amount1").performTextInput("30")
+        compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("save"))
+        compose.onNodeWithTag("save").tap()
+        val e = repo.data.value.entries.single { e -> e.items.any { it.foodId == "lindt" } }
+        assertEquals(listOf("lindt", crisps.id), e.items.map { it.foodId })
+        assertEquals(156.25 + 150.9, e.kcal!!, 1e-6)
+    }
+
     /** A place shared from Google Maps after "Find on Maps" links to the place it was found for. */
     @Test fun aPlaceSharedFromMapsIsLinked() {
         val repo = FakeRepo(sample() + Entry(date = today, items = listOf(Item(null, "ramen", 0.0, "", 700.0)), place = "Noodle Bar"))

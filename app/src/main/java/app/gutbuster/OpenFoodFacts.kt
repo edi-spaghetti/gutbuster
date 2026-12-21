@@ -89,3 +89,10 @@ object OpenFoodFacts {
         return m.groupValues[1].replace(',', '.').toDouble().takeIf { it > 0 }
     }
 }
+
+/** Barcodes as scanned or typed. A 12-digit UPC is the same product as its 13-digit EAN with a leading 0. */
+object Barcodes {
+    fun same(a: String, b: String) = a.isNotBlank() && b.isNotBlank() && a.trim().trimStart('0') == b.trim().trimStart('0')
+    /** The saved food with this barcode, a current one before an archived one. */
+    fun food(data: Data, code: String): Food? = data.foods.filter { same(it.barcode, code) }.minByOrNull { if (it.archived) 1 else 0 }
+}

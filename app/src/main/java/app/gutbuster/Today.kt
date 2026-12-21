@@ -252,6 +252,15 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
             d.aiAsked = null
         }
     }
+    /** A scanned barcode: the product you saved with it, or a new product looked up on Open Food Facts. Either way, open for the amount. */
+    fun scanned(code: String) {
+        val f = Barcodes.food(data, code)
+        if (f != null) { d.addFood(data, f); d.open = d.items.lastIndex; return }
+        val blank = Food(name = "")
+        nav.open(Page.EditFood(blank) { saved -> d.addFood(data, saved); d.open = d.items.lastIndex }.also { p ->
+            p.draft = FoodDraft(blank).apply { product = true; barcode = code; scanned = true; asked = code }
+        })
+    }
     fun saveIt() = save((entry ?: Entry(date = d.date)).copy(date = d.date, items = all, name = d.name.trim(), label = d.label.trim(),
         place = d.place.trim(), notes = d.notes.trim()))
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -289,6 +298,11 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
             }
             OutlinedTextField(d.query, { d.query = it }, Modifier.fillMaxWidth().padding(top = 8.dp).testTag("search"),
                 label = { Text(if (d.items.isEmpty()) "What did you have? Search, or type a list" else "Add more") })
+            actions.scan?.let { scan ->
+                if (q.isEmpty()) OutlinedButton({ scan { code -> code?.let(::scanned) } }, Modifier.fillMaxWidth().padding(top = 6.dp).testTag("scan")) {
+                    Text("📷 Scan a barcode")
+                }
+            }
         }
         if (q.isNotEmpty()) {
             val parsed = ListParser.parseMeal(q, data)

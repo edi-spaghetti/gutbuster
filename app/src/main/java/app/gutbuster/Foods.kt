@@ -243,6 +243,8 @@ class FoodDraft(food: Food) {
     var asked by mutableStateOf<String?>(null)
     var found by mutableStateOf<List<OffProduct>?>(null)
     var lookupError by mutableStateOf("")
+    /** The lookup is for a barcode just scanned: a single match fills in a new product by itself. */
+    var scanned by mutableStateOf(false)
 
     fun use(p: OffProduct) {
         name = p.fullName; brand = p.brand.ifBlank { brand }; barcode = p.code; source = p.url; nutrients = p.nutrients
@@ -280,6 +282,8 @@ fun FoodForm(data: Data, page: Page.EditFood, actions: Actions, save: (List<Food
             d.lookupError = ""
             try { d.found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { actions.offSearch(q) } }
             catch (e: Exception) { d.found = emptyList(); d.lookupError = "Couldn't reach Open Food Facts (${e.message})" }
+            d.found?.singleOrNull()?.takeIf { d.scanned && d.name.isBlank() }?.let { d.use(it) }
+            d.scanned = false
         }
     }
 
@@ -309,7 +313,16 @@ fun FoodForm(data: Data, page: Page.EditFood, actions: Actions, save: (List<Food
                 if (d.product) {
                     OutlinedTextField(d.brand, { d.brand = it }, Modifier.fillMaxWidth().testTag("brand"), label = { Text("Brand") }, singleLine = true,
                         isError = d.brand.isBlank())
-                    OutlinedTextField(d.barcode, { d.barcode = it }, Modifier.fillMaxWidth().testTag("barcode"), label = { Text("Barcode (optional)") }, singleLine = true)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(d.barcode, { d.barcode = it }, Modifier.weight(1f).testTag("barcode"), label = { Text("Barcode (optional)") }, singleLine = true)
+                        actions.scan?.let { scan ->
+                            TextButton({ scan { code -> if (code != null) { d.barcode = code; d.found = null; d.scanned = true; d.asked = code } } },
+                                Modifier.testTag("scanbarcode")) { Text("📷 Scan") }
+                        }
+                    }
+                    Barcodes.food(data, d.barcode)?.takeIf { it.id != food.id && Calc.baseName(it.name) != Calc.baseName(food.name) }?.let { other ->
+                        Text("That barcode is already saved as ${other.name}.", style = MaterialTheme.typography.bodySmall, color = Amber)
+                    }
                     val q = d.barcode.trim().ifBlank { listOf(d.brand.trim(), d.name.trim()).filter { it.isNotBlank() }
                         .let { l -> if (l.size == 2 && Search.norm(l[1]).contains(Search.norm(l[0]))) l[1] else l.joinToString(" ") } }
                     OutlinedButton({ d.found = null; d.asked = q }, Modifier.fillMaxWidth().testTag("lookup"), enabled = q.isNotBlank() && (d.asked == null || d.found != null)) {

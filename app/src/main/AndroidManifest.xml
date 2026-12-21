@@ -6,5 +6,7 @@
             <!-- Places shared from Google Maps (Share > Gutbuster) link a restaurant to its Maps entry. -->
             <intent-filter><action android:name="android.intent.action.SEND" /><category android:name="android.intent.category.DEFAULT" /><data android:mimeType="text/plain" /></intent-filter>
         </activity>
+        <!-- Ask Play services to fetch the barcode scanner when the app is installed, not on first scan. -->
+        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />
     </application>
 </manifest>
