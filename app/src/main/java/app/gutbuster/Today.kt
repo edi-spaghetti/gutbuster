@@ -172,13 +172,29 @@ class MealDraft(data: Data, val entry: Entry?, date0: LocalDate, preset: Food?) 
     /** Read with AI: the text being read, what went wrong, and what it found when that spans several meals. */
     var aiAsked by mutableStateOf<String?>(null)
     var aiError by mutableStateOf("")
-    var aiFound by mutableStateOf<List<Pair<String, Item>>?>(null)
+    var aiFound by mutableStateOf<List<AiReader.Found>?>(null)
+    /** Per item, what Read with AI made of it (what was said, a brand, a new variation, its plate); null when typed or picked. */
+    val hints = mutableStateListOf<AiReader.Hint?>()
+    /** Items ticked to combine into one dish; null when not combining. */
+    var combining by mutableStateOf<Set<Int>?>(null)
 
     init { entry?.items?.forEach { add(it) }; preset?.let { addFood(data, it) } }
 
-    fun add(i: Item) {
+    fun add(i: Item, hint: AiReader.Hint? = null) {
         items += i; amounts += i.gramsText.ifBlank { if (i.grams != 0.0) num(i.grams, 1) else "" }
         kcals += if (i.foodId == null) i.kcal?.let { num(it) } ?: "" else ""
+        hints += hint
+    }
+
+    /** Hints for a plate of two foods or more that is not a dish yet: "pancakes with maple syrup" -> its items. */
+    fun plates(): Map<String, List<Int>> = hints.indices.filter { hints[it]?.dish?.isNotBlank() == true }.groupBy { hints[it]!!.dish }.filterValues { it.size > 1 }
+
+    /** The ticked items become one item of the dish [f] made from them, weighing what they weighed together. */
+    fun combine(f: Food, picked: Collection<Int>, grams: Double) {
+        val at = picked.min()
+        picked.sortedDescending().forEach { items.removeAt(it); amounts.removeAt(it); kcals.removeAt(it); hints.removeAt(it) }
+        items.add(at, Item(f.id, f.name, grams)); amounts.add(at, num(grams, 1)); kcals.add(at, ""); hints.add(at, null)
+        combining = null; open = -1; picking = -1
     }
 
     /** A food with the amount you had last time (a portion for restaurant dishes), and the standard recipe. */
@@ -187,9 +203,10 @@ class MealDraft(data: Data, val entry: Entry?, date0: LocalDate, preset: Food?) 
         items += Item(f.id, f.name, 0.0)
         amounts += last?.let { it.gramsText.ifBlank { num(it.grams, 1) } } ?: if (f.kind == Kind.RESTAURANT || f.makes != null) "1 portion" else ""
         kcals += ""
+        hints += null
     }
 
-    fun remove(i: Int) { items.removeAt(i); amounts.removeAt(i); kcals.removeAt(i); open = -1; picking = -1 }
+    fun remove(i: Int) { items.removeAt(i); amounts.removeAt(i); kcals.removeAt(i); hints.removeAt(i); open = -1; picking = -1; combining = null }
 
     fun link(i: Int, f: Food?) {
         items[i] = if (f == null) items[i].copy(foodId = null, variation = null, kcal = null) else items[i].copy(foodId = f.id, name = f.name, variation = null, kcal = null)
@@ -225,11 +242,11 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
             d.aiError = ""
             try {
                 val found = AiReader.items(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { actions.readText!!(text) }, data)
-                val meals = found.map { it.first }.filter { it != "-" }.distinct()
+                val meals = found.map { it.meal }.filter { it != "-" }.distinct()
                 if (found.isEmpty()) d.aiError = "No food found in that"
                 else if (meals.size <= 1) {
                     if (d.label.isBlank()) meals.firstOrNull()?.let { d.label = it }
-                    found.forEach { d.add(it.second) }; d.query = ""
+                    found.forEach { d.add(it.item, it.hint) }; d.query = ""
                 } else { d.aiFound = found; d.query = "" }
             } catch (e: Exception) { d.aiError = "Couldn't read it: ${e.message}" }
             d.aiAsked = null
@@ -257,7 +274,8 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
                 color = if (missing > 0) Amber else MaterialTheme.colorScheme.onSurface)
         }
         d.aiFound?.let { found -> item { AiMeals(found, d, saveMany) } }
-        items(all.size) { i -> if (i < d.items.size) MealItemRow(data, d, i, d.built(data, i)) }
+        items(all.size) { i -> if (i < d.items.size) MealItemRow(data, d, i, d.built(data, i), nav) }
+        item { CombineBar(data, d, all, nav) }
         item {
             val here = data.foods.filter { it.kind == Kind.RESTAURANT && !it.archived && it.place.trim().equals(d.place.trim(), true) && d.place.isNotBlank() }
             if (here.isNotEmpty()) {
@@ -334,17 +352,24 @@ fun FoodRow(data: Data, f: Food, onClick: () -> Unit) {
 
 /** One thing in a meal: its amount, its kcal, and opened up, its variation and what is in it. */
 @Composable
-fun MealItemRow(data: Data, d: MealDraft, i: Int, b: Item) {
+fun MealItemRow(data: Data, d: MealDraft, i: Int, b: Item, nav: Nav) {
     val cur = d.items[i]
     val f = cur.foodId?.let { id -> data.foodById[id] }
+    val hint = d.hints.getOrNull(i)
     Column(Modifier.padding(vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            d.combining?.let { picked ->
+                Checkbox(i in picked, { on -> d.combining = if (on) picked + i else picked - i }, Modifier.testTag("pick$i"))
+            }
             Column(Modifier.weight(1f).clickable { d.open = if (d.open == i) -1 else i }) {
                 Text((f?.let { foodLabel(it) } ?: cur.name) + (f?.variation(cur.variation)?.let { " (${it.name})" } ?: ""), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(if (f != null) "${kcal(data.per100(f, cur.variation))} kcal/100g" + if (f.archived) " · older version" else ""
                     else "estimate", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             TextButton({ d.remove(i) }) { Text("✕") }
+        }
+        HintLine(f, cur, hint)?.let { t ->
+            Text(t, Modifier.fillMaxWidth().clickable { d.open = i }.padding(bottom = 2.dp), style = MaterialTheme.typography.bodySmall, color = Amber)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             AmountField(if (f != null && Amount.units(f, cur.variation).isNotEmpty()) "g or portions" else "g", d.amounts[i], { v -> d.amounts[i] = v },
@@ -369,6 +394,7 @@ fun MealItemRow(data: Data, d: MealDraft, i: Int, b: Item) {
                 TextButton({ d.picking = if (d.picking == i) -1 else i }) { Text(if (f == null) "Link one of my foods" else "Change food") }
                 if (f != null) TextButton({ d.link(i, null) }) { Text("Make it an estimate") }
             }
+            ItemFixes(data, d, i, f, hint, nav)
             if (d.picking == i) FoodPicker(data, null, pick = { nf -> d.link(i, nf); d.picking = -1 }, cancel = { d.picking = -1 }, start = cur.name)
         }
         HorizontalDivider(Modifier.padding(top = 4.dp))
@@ -406,8 +432,8 @@ fun AiButton(d: MealDraft, q: String) {
 
 /** What the reader found when it spans several meals: save each as its own meal, or put them all in this one. */
 @Composable
-fun AiMeals(found: List<Pair<String, Item>>, d: MealDraft, saveMany: (List<Entry>) -> Unit) {
-    val meals = found.groupBy({ it.first }, { it.second })
+fun AiMeals(found: List<AiReader.Found>, d: MealDraft, saveMany: (List<Entry>) -> Unit) {
+    val meals = found.groupBy({ it.meal }, { it.item })
     Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Column(Modifier.padding(12.dp)) {
             Text("Found ${plural(found.size, "thing")} in ${meals.size} meals", fontWeight = FontWeight.SemiBold)
@@ -415,16 +441,91 @@ fun AiMeals(found: List<Pair<String, Item>>, d: MealDraft, saveMany: (List<Entry
                 Text("${if (m == "-") "other" else m}: " + items.joinToString(", ") { (if (it.foodId == null) "? " else "") + it.name },
                     Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall)
             }
-            if (found.any { it.second.foodId == null }) Text("? = not one of your foods yet: it saves as an estimate to fill in.",
+            if (found.any { it.item.foodId == null }) Text("? = not one of your foods yet: it saves as an estimate to fill in.",
                 Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = Amber)
             Row(Modifier.padding(top = 8.dp)) {
                 if (d.items.isEmpty()) Button({
                     saveMany(meals.map { (m, items) -> Entry(date = d.date, items = items, label = if (m == "-") "" else m, place = d.place.trim()) })
                 }, Modifier.weight(1f).testTag("aisavemany")) { Text("Save as ${meals.size} meals") }
                 Spacer(Modifier.width(8.dp))
-                OutlinedButton({ found.forEach { d.add(it.second) }; d.aiFound = null }, Modifier.weight(1f).testTag("aiaddall")) { Text("All in this meal") }
+                OutlinedButton({ found.forEach { d.add(it.item, it.hint) }; d.aiFound = null }, Modifier.weight(1f).testTag("aiaddall")) { Text("All in this meal") }
             }
             TextButton({ d.aiFound = null }) { Text("Discard") }
+        }
+    }
+}
+
+/** The line under an item from Read with AI when there is something to decide: a brand, a new variation, a new food. */
+fun HintLine(f: Food?, cur: Item, hint: AiReader.Hint?): String? {
+    if (hint == null) return null
+    val said = if (hint.said.equals(cur.name, true)) "" else "\"${hint.said}\": "
+    return when {
+        f == null -> "Not one of your foods yet: tap to link one or make it"
+        hint.brand.isNotBlank() && !f.product -> said + "${hint.brand} said; make it a named product?"
+        hint.newVariation.isNotBlank() && cur.variation == null -> said + "new variation \"${hint.newVariation}\"?"
+        else -> null
+    }
+}
+
+/** Ways to put an item right: make it a named product, a new variation, a new food. */
+@Composable
+fun ItemFixes(data: Data, d: MealDraft, i: Int, f: Food?, hint: AiReader.Hint?, nav: Nav) {
+    val cur = d.items[i]
+    val said = hint?.said?.takeIf { it.isNotBlank() } ?: cur.name
+    // what was put right no longer needs a hint; the plate it was part of still counts
+    fun settled() { d.hints[i] = d.hints[i]?.copy(brand = "", newVariation = "") }
+    fun linkTo(saved: Food) { if (i < d.items.size) { d.link(i, saved); settled() } }
+    Row {
+        if (f == null) {
+            TextButton({ nav.open(newProduct(Food(name = said), hint?.brand.orEmpty(), ::linkTo)) }, Modifier.testTag("newproduct$i")) { Text("＋ Named product") }
+            TextButton({ nav.open(Page.EditFood(Food(name = said), ::linkTo)) }, Modifier.testTag("newproduce$i")) { Text("＋ Produce") }
+        } else if (f.kind == Kind.INGREDIENT && !f.product) {
+            val name = if (hint != null && hint.brand.isNotBlank()) said else f.name
+            TextButton({ nav.open(newProduct(Food(name = name, kcalPer100 = f.kcalPer100, portions = f.portions), hint?.brand.orEmpty(), ::linkTo)) },
+                Modifier.testTag("makeproduct$i")) { Text("Make it a named product") }
+        } else if (f.made && f.kind != Kind.RESTAURANT) {
+            TextButton({
+                nav.open(Page.EditVariation(f.id, null) { foodId, vid ->
+                    if (i < d.items.size) { val nf = data.foodById[foodId]; d.items[i] = d.items[i].copy(foodId = foodId, name = nf?.name ?: d.items[i].name, variation = vid, kcal = null); settled() }
+                }.also { p -> p.draft = VariationDraft(f, null).apply { name = hint?.newVariation.orEmpty() } })
+            }, Modifier.testTag("newvariation$i")) { Text("＋ New variation") }
+        }
+    }
+}
+
+/** A new named product to look up on Open Food Facts straight away. */
+fun newProduct(food: Food, brand: String, then: (Food) -> Unit) = Page.EditFood(food, then).also { p ->
+    p.draft = FoodDraft(food).apply { product = true; this.brand = brand; asked = food.name }
+}
+
+/** Combine items into one dish: a plate Read with AI spotted, or items you tick. */
+@Composable
+fun CombineBar(data: Data, d: MealDraft, all: List<Item>, nav: Nav) {
+    fun make(picked: Collection<Int>, name: String) {
+        val parts = picked.sorted().map { all[it] }
+        if (parts.any { it.foodId == null }) return
+        val grams = parts.sumOf { it.grams }
+        val dish = Food(name = name, kind = Kind.DISH, items = parts.map { Item(it.foodId, it.name, it.grams, it.gramsText, variation = it.variation) })
+        nav.open(Page.EditFood(dish) { saved -> d.combine(saved, picked.filter { it < d.items.size }, grams) })
+    }
+    Column(Modifier.padding(vertical = 4.dp)) {
+        d.plates().forEach { (name, idx) ->
+            val ready = idx.all { all.getOrNull(it)?.foodId != null }
+            OutlinedButton({ make(idx, name) }, Modifier.fillMaxWidth().testTag("makeplate"), enabled = ready) {
+                Text("Make \"$name\" a dish (${idx.size} items)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (!ready) Text("Link its items to your foods first", style = MaterialTheme.typography.bodySmall, color = Amber)
+        }
+        val picked = d.combining
+        if (picked == null) {
+            if (d.items.size > 1) TextButton({ d.combining = emptySet() }, Modifier.testTag("combine")) { Text("Combine items into a dish…") }
+        } else Row(verticalAlignment = Alignment.CenterVertically) {
+            val names = picked.sorted().mapNotNull { all.getOrNull(it)?.name }
+            val ready = picked.size > 1 && picked.all { all.getOrNull(it)?.foodId != null }
+            Button({ make(picked, names.first() + " with " + names.drop(1).joinToString(" and ")) }, Modifier.weight(1f).testTag("makedish"), enabled = ready) {
+                Text(if (picked.size < 2) "Tick 2 or more" else "Make a dish of ${picked.size}")
+            }
+            TextButton({ d.combining = null }) { Text("Cancel") }
         }
     }
 }

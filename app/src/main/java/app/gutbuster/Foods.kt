@@ -593,6 +593,7 @@ fun FoodView(data: Data, f: Food, nav: Nav) {
 
 /** A variation: the standard list with swaps, changed amounts, additions or removals, and its own cooked weight. */
 class VariationDraft(f: Food, v: Variation?) {
+    val id = v?.id ?: newId()
     var name by mutableStateOf(v?.name ?: "")
     var finished by mutableStateOf((v?.finishedWeight)?.let { num(it, 1) } ?: "")
     val parts = Components(v?.items ?: f.items)
@@ -602,7 +603,7 @@ class VariationDraft(f: Food, v: Variation?) {
 fun VariationForm(data: Data, f: Food, page: Page.EditVariation, save: (List<Food>) -> Unit, nav: Nav) {
     val v = f.variation(page.variation)
     val d = page.draft ?: VariationDraft(f, v).also { page.draft = it }
-    fun built() = Variation(v?.id ?: newId(), d.name.trim(), d.parts.build(data), Expr.eval(d.finished))
+    fun built() = Variation(d.id, d.name.trim(), d.parts.build(data), Expr.eval(d.finished))
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
     FormTop(if (v == null) "New variation" else "Edit variation", nav.close) {
         TextButton({

@@ -157,7 +157,8 @@ sealed interface Page {
     class EditFood(val food: Food, val then: ((Food) -> Unit)? = null) : Page { var draft: FoodDraft? = null }
     data class ViewFood(val id: String) : Page
     data class Cook(val id: String, val factor: Double, val variation: String? = null) : Page
-    class EditVariation(val food: String, val variation: String?) : Page { var draft: VariationDraft? = null }
+    /** [then] gets the food (its new version, if saving made one) and the variation, e.g. to use it in the meal that asked. */
+    class EditVariation(val food: String, val variation: String?, val then: ((String, String) -> Unit)? = null) : Page { var draft: VariationDraft? = null }
     class EditRatio(val ratio: Ratio) : Page { var draft: RatioDraft? = null }
     class EditPlace(val place: Place) : Page { var draft: PlaceDraft? = null }
     class LinkPlace(val shared: MapsLink.Shared) : Page
@@ -205,8 +206,10 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
                         is Page.Cook -> data.foodById[top.id]?.let { CookView(data, it, top.factor, top.variation, actions, nav.close) } ?: SideEffect { nav.close() }
                         is Page.EditVariation -> data.foodById[top.food]?.let { f -> VariationForm(data, f, top, save = { fs ->
                             save(fs); nav.close()
+                            val next = fs.firstOrNull { it.previous == f.id }
+                            top.then?.invoke(next?.id ?: f.id, top.draft!!.id)
                             // a new version opens in place of the old one
-                            fs.firstOrNull { it.previous == f.id }?.let { n -> nav.close(); nav.open(Page.ViewFood(n.id)) }
+                            if (top.then == null) next?.let { n -> nav.close(); nav.open(Page.ViewFood(n.id)) }
                         }, nav) } ?: SideEffect { nav.close() }
                         is Page.EditPlace -> PlaceForm(data, top, actions, save = { save(it); nav.close() }, delete = { repo.delete(it); nav.close() }, nav)
                         is Page.LinkPlace -> LinkPlaceForm(data, top, actions.mapsWaiting(), save = { save(it); nav.close() }, nav)

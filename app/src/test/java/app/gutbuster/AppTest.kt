@@ -345,13 +345,78 @@ class AppTest {
             {"food": "milk", "amount": null, "unit": "-", "meal": "-"}, {"food": "porridge", "amount": 2, "unit": "portion", "meal": "-"},
             {"food": "beef shin ramen", "amount": 610, "unit": "g", "meal": "dinner"}], "secs": 20}""")
         val found = AiReader.items(lines, data)
-        assertEquals(listOf("breakfast", "breakfast", "breakfast", "dinner"), found.map { it.first })
-        assertEquals(listOf("oats", "milk", "porridge", null), found.map { it.second.foodId })
-        assertEquals(300.0, found[0].second.kcal!!, 1e-9)
-        assertEquals(200.0, found[1].second.grams, 1e-9)                // milk: what was had last time
-        assertEquals("2 portion", found[2].second.gramsText)
-        assertEquals(Item(null, "beef shin ramen", 610.0), found[3].second)
+        assertEquals(listOf("breakfast", "breakfast", "breakfast", "dinner"), found.map { it.meal })
+        assertEquals(listOf("oats", "milk", "porridge", null), found.map { it.item.foodId })
+        assertEquals(300.0, found[0].item.kcal!!, 1e-9)
+        assertEquals(200.0, found[1].item.grams, 1e-9)                // milk: what was had last time
+        assertEquals("2 portion", found[2].item.gramsText)
+        assertEquals(Item(null, "beef shin ramen", 610.0), found[3].item)
         assertThrows(IllegalStateException::class.java) { AiReader.parse("""{"error": "model: timed out"}""") }
+    }
+
+    private fun breakfastFoods() = listOf(
+        Food("lc", "lindt chocolate", 667.0, brand = "Lindt"), Food("ct", "chocolate truffles", 539.0),
+        Food("fl", "flour", 350.0), Food("pc", "pancakes", kind = Kind.RECIPE, items = listOf(Item("fl", "flour", 100.0)),
+            variations = listOf(Variation("ban", "banana", listOf(Item("fl", "flour", 50.0))))),
+        Food("ms", "maple syrup", 261.0), Food("cr", "crisps", 519.0), Food("bb", "bibimbap", kind = Kind.RECIPE, items = listOf(Item("fl", "flour", 100.0))),
+        Food("bs", "beef stew", 110.0), Food("jl", "John Lewis classic panettone", 365.0, brand = "John Lewis"))
+
+    @Test fun saidNamesAreMatchedWithProductsVariationsAndBrands() {
+        val data = FakeRepo(breakfastFoods()).data.value
+        fun d(s: String) = Matcher.decide(s, data).let { listOf(it.food?.id, it.variation, it.brand, it.newVariation) }
+        assertEquals(listOf("lc", null, "", ""), d("Lindt chocolate truffles"))
+        assertEquals(listOf("pc", null, "", "blueberry"), d("blueberry pancakes"))
+        assertEquals(listOf("pc", "ban", "", ""), d("banana pancakes"))
+        assertEquals(listOf("cr", null, "Tyrrell's", ""), d("Tyrrell's crisps"))
+        assertEquals(listOf("jl", null, "", ""), d("panettone"))
+        assertEquals(listOf("bb", null, "", "bacon and mussels"), d("bibimbap with bacon and mussels"))
+        assertEquals(listOf(null, null, "", ""), d("beef shin ramen with egg"))
+        assertEquals("cr", ListParser.match("tyrrells crisps", data)?.id)
+    }
+
+    /** Read with AI, then put right in the form: a new variation for what was said, the plate made a dish, a brand made a product. */
+    @Test fun aiItemsAreTurnedIntoAVariationADishAndAProduct() {
+        val repo = FakeRepo(breakfastFoods())
+        val reader = { _: String -> listOf(AiReader.Line("blueberry pancakes", 88.0, "g", "breakfast", "pancakes with maple syrup"),
+            AiReader.Line("maple syrup", 20.0, "g", "breakfast", "pancakes with maple syrup"), AiReader.Line("tyrrells crisps", 37.0, "g", "-")) }
+        val product = OffProduct("5060", "Lightly Sea Salted Crisps", "Tyrrells", "150 g", "", 510.0, emptyMap())
+        compose.setContent { AppUi(repo, Actions(readText = reader, offSearch = { listOf(product) })) }
+        compose.onNodeWithText("＋ Log food").tap()
+        compose.onNodeWithTag("search").performTextInput("blueberry pancakes 88g with maple syrup and tyrrells crisps")
+        compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("airead"))
+        compose.onNodeWithTag("airead").tap()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("\"blueberry pancakes\": new variation \"blueberry\"?").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("mealform").performScrollToNode(hasText("\"tyrrells crisps\": Tyrrells said; make it a named product?"))
+        // the pancakes become a blueberry variation
+        compose.onNodeWithTag("mealform").performScrollToNode(hasText("\"blueberry pancakes\": new variation \"blueberry\"?"))
+        compose.onNodeWithText("\"blueberry pancakes\": new variation \"blueberry\"?").tap()
+        compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("newvariation0"))
+        compose.onNodeWithTag("newvariation0").tap()
+        compose.onNodeWithTag("varname").assertTextContains("blueberry")
+        compose.onNodeWithTag("savevariation").tap()
+        val pc = repo.data.value.foods.single { it.id == "pc" }
+        val blue = pc.variations.single { it.name == "blueberry" }
+        // the crisps become a Tyrrells product, looked up
+        compose.onNodeWithTag("mealform").performScrollToNode(hasText("Tyrrells said", substring = true))
+        compose.onNodeWithText("Tyrrells said", substring = true).tap()
+        compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("makeproduct2"))
+        compose.onNodeWithTag("makeproduct2").tap()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Lightly Sea Salted Crisps", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithText("Lightly Sea Salted Crisps", substring = true)[0].tap()
+        compose.onNodeWithTag("savefood").tap()
+        val ty = repo.data.value.foods.single { it.brand == "Tyrrells" }
+        // the pancakes and syrup become one dish
+        compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("makeplate"))
+        compose.onNodeWithTag("makeplate").tap()
+        compose.onNodeWithTag("name").assertTextContains("pancakes with maple syrup")
+        compose.onNodeWithTag("savefood").tap()
+        val dish = repo.data.value.foods.single { it.kind == Kind.DISH }
+        assertEquals(listOf("pc" to blue.id, "ms" to null), dish.items.map { it.foodId to it.variation })
+        compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("save"))
+        compose.onNodeWithTag("save").tap()
+        val e = repo.data.value.entries.single()
+        assertEquals(listOf(dish.id to 108.0, ty.id to 37.0), e.items.map { it.foodId to it.grams })
+        assertEquals("breakfast", e.label)
     }
 
     /** A whole day said in one go is read on the home server and saved as one meal per meal it names. */

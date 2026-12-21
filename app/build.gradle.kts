@@ -8,7 +8,7 @@ val parseUrl = localProps.getProperty("parse.url", "")
 android {
     namespace = "app.gutbuster"
     compileSdk = 34
-    defaultConfig { applicationId = "app.gutbuster"; minSdk = 26; targetSdk = 34; versionCode = 12; versionName = "0.12"; buildConfigField("String", "UPDATE_URL", "\"$updateUrl\""); buildConfigField("String", "PARSE_URL", "\"$parseUrl\"") }
+    defaultConfig { applicationId = "app.gutbuster"; minSdk = 26; targetSdk = 34; versionCode = 13; versionName = "0.13"; buildConfigField("String", "UPDATE_URL", "\"$updateUrl\""); buildConfigField("String", "PARSE_URL", "\"$parseUrl\"") }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }

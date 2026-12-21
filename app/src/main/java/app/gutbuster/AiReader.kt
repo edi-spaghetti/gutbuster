@@ -9,8 +9,19 @@ import java.net.URL
  * home server (a local model), which splits them into foods and amounts. Matching them to your own foods happens here.
  */
 object AiReader {
-    /** One food the reader found. [unit] is g, ml, piece, slice, portion or "-"; [meal] breakfast/lunch/dinner/snack or "-". */
-    data class Line(val food: String, val amount: Double?, val unit: String, val meal: String)
+    /**
+     * One food the reader found. [unit] is g, ml, piece, slice, portion or "-"; [meal] breakfast/lunch/dinner/snack or "-";
+     * [dish] a name shared by foods eaten together on one plate, or "".
+     */
+    data class Line(val food: String, val amount: Double?, val unit: String, val meal: String, val dish: String = "")
+
+    /**
+     * What the app made of a line beyond the food it linked: what was said, a brand said for a generic food ("tyrrells" on
+     * crisps: make it a product?), a kind of a recipe it has no variation for ("blueberry" pancakes), the plate it was part of.
+     */
+    data class Hint(val said: String, val brand: String = "", val newVariation: String = "", val dish: String = "")
+
+    data class Found(val meal: String, val item: Item, val hint: Hint)
 
     fun parse(text: String): List<Line> {
         val j = JSONObject(text)
@@ -18,7 +29,7 @@ object AiReader {
         val a = j.getJSONArray("items")
         return (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
             Line(o.optString("food").trim(), if (o.isNull("amount")) null else o.optDouble("amount").takeIf { !it.isNaN() },
-                o.optString("unit", "-"), o.optString("meal", "-"))
+                o.optString("unit", "-"), o.optString("meal", "-"), o.optString("dish", "").trim())
         }.filter { it.food.isNotBlank() }
     }
 
@@ -48,16 +59,73 @@ object AiReader {
         }
     }
 
-    /** What the reader found, as meal items linked to your foods where the name clearly matches, grouped by meal. */
-    fun items(lines: List<Line>, data: Data): List<Pair<String, Item>> {
+    /** What the reader found, as meal items linked to your foods where it can tell which, grouped by meal, with hints. */
+    fun items(lines: List<Line>, data: Data): List<Found> {
         var meal = lines.firstOrNull { it.meal != "-" }?.meal ?: "-"
+        // a plate needs two foods or more: the model also gives single foods a "dish" name
+        val plates = lines.filter { it.dish.isNotBlank() }.groupingBy { it.dish.lowercase() }.eachCount().filterValues { it > 1 }.keys
         return lines.map { l ->
             if (l.meal != "-") meal = l.meal
-            val f = ListParser.match(l.food, data)
+            val m = Matcher.decide(l.food, data)
+            val f = m.food
             val text = amountText(l, f, data)
-            val g = Amount.grams(text, f) ?: 0.0
-            val k = f?.let { data.per100(it) }?.takeIf { g > 0 }?.let { it * g / 100 }
-            meal to Item(f?.id, f?.name ?: l.food, g, if (text == num(g, 1)) "" else text, k)
+            val g = Amount.grams(text, f, m.variation) ?: 0.0
+            val k = f?.let { data.per100(it, m.variation) }?.takeIf { g > 0 }?.let { it * g / 100 }
+            Found(meal, Item(f?.id, f?.name ?: l.food, g, if (text == num(g, 1)) "" else text, k, m.variation),
+                Hint(l.food, m.brand, m.newVariation, l.dish.lowercase().takeIf { it in plates } ?: ""))
         }
+    }
+}
+
+/**
+ * Which of your foods a name means, when it is not worded exactly the same: "lindt chocolate truffles" is the Lindt
+ * product "lindt chocolate", "blueberry pancakes" is pancakes (with no blueberry variation yet), "tyrrells crisps" is
+ * crisps with a brand said. A food matches when all of its own words were said (its brand aside), or at least half of
+ * them and half of what was said; the best score wins (a product's brand said counts most), then the most used.
+ */
+object Matcher {
+    data class Match(val food: Food?, val variation: String? = null, val brand: String = "", val newVariation: String = "")
+
+    private val stop = setOf("and", "with", "the", "for", "some", "bit", "of", "a", "an", "on", "in", "my", "few", "little")
+
+    /** Words of [s], lower case, without apostrophes or a plural s. */
+    fun words(s: String): List<String> = Search.norm(s).split(Regex("""[^\p{L}\p{N}&]+""")).filter { it.isNotBlank() && it !in stop && !it.all(Char::isDigit) }
+        .map { if (it.length > 3 && it.endsWith("s") && !it.endsWith("ss")) it.dropLast(1) else it }
+
+    fun decide(said: String, data: Data): Match {
+        // "bibimbap with bacon and mussels" is bibimbap made differently, never bacon; "beef shin ramen with egg" is not eggs
+        val head = said.split(Regex("""\s+with\s+""", RegexOption.IGNORE_CASE)).first()
+        val f = ListParser.exact(said, data) ?: best(words(head).toSet(), data) ?: return Match(null)
+        val own = words(f.name).toSet() + words(f.brand).toSet()
+        val extra = words(said).toSet() - own
+        if (extra.isEmpty()) return Match(f)
+        if (f.made) {
+            val v = f.variations.firstOrNull { v -> words(v.name).toSet().let { it.isNotEmpty() && extra.all { e -> e in it } } }
+            if (v != null) return Match(f, v.id)
+            return Match(f, newVariation = rest(said, f))
+        }
+        // a brand comes before the food: "tyrrells crisps", not "coffee with milk"
+        if (f.kind == Kind.INGREDIENT && !f.product && (words(head).toSet() - own).isNotEmpty())
+            return Match(f, brand = rest(head, f).replaceFirstChar { it.uppercase() })
+        return Match(f)
+    }
+
+    /** What was said beyond the food's own words, in the words used: "blueberry", "bacon and mussels", "Tyrrells". */
+    private fun rest(said: String, f: Food): String {
+        val own = words(f.name).toSet() + words(f.brand).toSet()
+        return said.split(Regex("""\s+""")).filter { t -> words(t).let { it.isEmpty() || it.none { x -> x in own } } }
+            .joinToString(" ").trim().removePrefix("with ").removeSuffix(" with").trim().trim(',', '.')
+    }
+
+    private fun best(w: Set<String>, data: Data): Food? {
+        if (w.isEmpty()) return null
+        return data.foods.filter { !it.archived }.mapNotNull { f ->
+            val brand = words(f.brand).toSet()
+            val own = words(f.name).toSet() - brand
+            if (own.isEmpty()) return@mapNotNull null
+            val hit = own.count { it in w }
+            val ok = hit == own.size || (hit * 2 >= own.size && hit * 2 >= w.size)
+            if (hit == 0 || !ok) null else Triple(f, hit * 2 - (own.size - hit) + 3 * brand.count { it in w }, data.usage[f.id]?.count ?: 0)
+        }.maxWithOrNull(compareBy<Triple<Food, Int, Int>> { it.second }.thenBy { it.third })?.first
     }
 }

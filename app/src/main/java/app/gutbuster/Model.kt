@@ -565,16 +565,21 @@ object ListParser {
             Item(f?.id, f?.name ?: name, g ?: 0.0, "", k ?: if (g != null && per100 != null) per100 * g / 100 else null)
         }
 
+    /** The food with exactly this name, or its singular or plural. */
+    fun exact(name: String, data: Data): Food? {
+        val n = name.lowercase().trim()
+        return data.foodByName[n] ?: data.foodByName[n.removeSuffix("s")] ?: data.foodByName[n + "s"]
+    }
+
     /** Exact name, then singular/plural, then the most used food whose name contains every word. */
     fun match(name: String, data: Data): Food? {
         val n = name.lowercase().trim()
         if (n == "?") return null
-        data.foodByName[n]?.let { return it }
-        data.foodByName[n.removeSuffix("s")]?.let { return it }
-        data.foodByName[n + "s"]?.let { return it }
+        exact(n, data)?.let { return it }
         val words = Search.words(n).filter { it.length > 2 }
-        if (words.isEmpty()) return null
+        if (words.isEmpty()) return Matcher.decide(n, data).food
         return data.foods.filter { f -> !f.archived && words.all { w -> Search.key(f.name).contains(w) } }
             .maxWithOrNull(compareBy<Food> { data.usage[it.id]?.count ?: 0 }.thenByDescending { -it.name.length })
+            ?: Matcher.decide(n, data).food
     }
 }
