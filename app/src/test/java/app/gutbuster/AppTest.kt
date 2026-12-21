@@ -374,10 +374,27 @@ class AppTest {
         assertEquals("cr", ListParser.match("tyrrells crisps", data)?.id)
     }
 
+    /** The cloud reader names your food, its variation, a new kind or a brand; a name that is not one of your foods is ignored. */
+    @Test fun theCloudReadersPicksAreUsed() {
+        val data = FakeRepo(breakfastFoods()).data.value
+        assertTrue(AiReader.foodList(data).containsAll(listOf("lindt chocolate [product, Lindt]", "pancakes [recipe; variations: banana]", "crisps [produce]")))
+        val lines = AiReader.parse("""{"items": [
+            {"food": "lindt truffles", "amount": 12.5, "unit": "g", "meal": "breakfast", "dish": "", "match": "lindt chocolate", "variation": "", "new_variation": "", "brand": "Lindt"},
+            {"food": "banana pancakes", "amount": 88, "unit": "g", "meal": "-", "dish": "", "match": "pancakes", "variation": "Banana", "new_variation": "", "brand": ""},
+            {"food": "blueberry pancakes", "amount": 88, "unit": "g", "meal": "-", "dish": "", "match": "pancakes", "variation": "", "new_variation": "blueberry", "brand": ""},
+            {"food": "walkers crisps", "amount": 25, "unit": "g", "meal": "-", "dish": "", "match": "crisps", "variation": "", "new_variation": "", "brand": "Walkers"},
+            {"food": "oat milk", "amount": 200, "unit": "ml", "meal": "-", "dish": "", "match": "oat milk", "variation": "", "new_variation": "", "brand": "Oatly"}]}""")
+        val found = AiReader.items(lines, data)
+        assertEquals(listOf("lc", "pc", "pc", "cr", null), found.map { it.item.foodId })
+        assertEquals("ban", found[1].item.variation)
+        assertEquals(listOf("", "", "blueberry", "", ""), found.map { it.hint.newVariation })
+        assertEquals(listOf("", "", "", "Walkers", "Oatly"), found.map { it.hint.brand })
+    }
+
     /** Read with AI, then put right in the form: a new variation for what was said, the plate made a dish, a brand made a product. */
     @Test fun aiItemsAreTurnedIntoAVariationADishAndAProduct() {
         val repo = FakeRepo(breakfastFoods())
-        val reader = { _: String -> listOf(AiReader.Line("blueberry pancakes", 88.0, "g", "breakfast", "pancakes with maple syrup"),
+        val reader = { _: String, _: List<String> -> listOf(AiReader.Line("blueberry pancakes", 88.0, "g", "breakfast", "pancakes with maple syrup"),
             AiReader.Line("maple syrup", 20.0, "g", "breakfast", "pancakes with maple syrup"), AiReader.Line("tyrrells crisps", 37.0, "g", "-")) }
         val product = OffProduct("5060", "Lightly Sea Salted Crisps", "Tyrrells", "150 g", "", 510.0, emptyMap())
         compose.setContent { AppUi(repo, Actions(readText = reader, offSearch = { listOf(product) })) }
@@ -422,7 +439,7 @@ class AppTest {
     /** A whole day said in one go is read on the home server and saved as one meal per meal it names. */
     @Test fun aDayReadWithAiIsSavedAsSeveralMeals() {
         val repo = FakeRepo(sample())
-        val reader = { _: String -> listOf(AiReader.Line("oats", 80.0, "g", "breakfast"), AiReader.Line("whole milk", 200.0, "ml", "-"),
+        val reader = { _: String, _: List<String> -> listOf(AiReader.Line("oats", 80.0, "g", "breakfast"), AiReader.Line("whole milk", 200.0, "ml", "-"),
             AiReader.Line("beef shin ramen", 610.0, "g", "dinner")) }
         compose.setContent { AppUi(repo, Actions(readText = reader)) }
         compose.onNodeWithText("＋ Log food").tap()
@@ -439,7 +456,7 @@ class AppTest {
 
     @Test fun oneMealReadWithAiGoesIntoTheForm() {
         val repo = FakeRepo(sample())
-        compose.setContent { AppUi(repo, Actions(readText = { listOf(AiReader.Line("porridge oats", 80.0, "g", "-")) })) }
+        compose.setContent { AppUi(repo, Actions(readText = { _, _ -> listOf(AiReader.Line("porridge oats", 80.0, "g", "-")) })) }
         compose.onNodeWithText("＋ Log food").tap()
         compose.onNodeWithTag("search").performTextInput("a bowl of oats")
         compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("airead"))

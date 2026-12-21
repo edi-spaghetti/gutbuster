@@ -241,7 +241,7 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
         LaunchedEffect(text) {
             d.aiError = ""
             try {
-                val found = AiReader.items(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { actions.readText!!(text) }, data)
+                val found = AiReader.items(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { actions.readText!!(text, AiReader.foodList(data)) }, data)
                 val meals = found.map { it.meal }.filter { it != "-" }.distinct()
                 if (found.isEmpty()) d.aiError = "No food found in that"
                 else if (meals.size <= 1) {

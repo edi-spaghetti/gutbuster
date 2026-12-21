@@ -110,7 +110,7 @@ class MainActivity : ComponentActivity() {
             mapsWaiting = { mapsWaiting },
             shared = shared,
             clearShared = { shared.value = null },
-            readText = BuildConfig.PARSE_URL.takeIf { it.isNotBlank() }?.let { u -> { t: String -> AiReader.read(u, t) } },
+            readText = BuildConfig.PARSE_URL.takeIf { it.isNotBlank() }?.let { u -> { t: String, foods: List<String> -> AiReader.read(u, t, foods) } },
             offSearch = { q -> if (q.trim().all { it.isDigit() } && q.trim().length >= 8) listOfNotNull(OpenFoodFacts.byBarcode(q)) else OpenFoodFacts.search(q) },
         )
         setContent { AppUi(repo, actions) }
@@ -146,8 +146,8 @@ class Actions(
     val shared: StateFlow<MapsLink.Shared?> = MutableStateFlow(null), val clearShared: () -> Unit = {},
     /** Open Food Facts: a name, or a barcode. Blocks; called off the main thread. */
     val offSearch: (String) -> List<OffProduct> = { emptyList() },
-    /** Read with AI on the home server; null when the app was built without its address. Blocks; called off the main thread. */
-    val readText: ((String) -> List<AiReader.Line>)? = null,
+    /** Read with AI on the home server (text, your foods); null when the app was built without its address. Blocks; off the main thread. */
+    val readText: ((String, List<String>) -> List<AiReader.Line>)? = null,
 )
 
 /** Pages that open over the tabs. Forms keep their state (draft) on the page, so it survives a page opened on top. */

@@ -13,7 +13,9 @@ object AiReader {
      * One food the reader found. [unit] is g, ml, piece, slice, portion or "-"; [meal] breakfast/lunch/dinner/snack or "-";
      * [dish] a name shared by foods eaten together on one plate, or "".
      */
-    data class Line(val food: String, val amount: Double?, val unit: String, val meal: String, val dish: String = "")
+    data class Line(val food: String, val amount: Double?, val unit: String, val meal: String, val dish: String = "",
+                    /** From the cloud reader, which sees your foods: the food's name, its variation, a kind not saved yet, a brand. */
+                    val match: String = "", val variation: String = "", val newVariation: String = "", val brand: String = "")
 
     /**
      * What the app made of a line beyond the food it linked: what was said, a brand said for a generic food ("tyrrells" on
@@ -29,17 +31,32 @@ object AiReader {
         val a = j.getJSONArray("items")
         return (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
             Line(o.optString("food").trim(), if (o.isNull("amount")) null else o.optDouble("amount").takeIf { !it.isNaN() },
-                o.optString("unit", "-"), o.optString("meal", "-"), o.optString("dish", "").trim())
+                o.optString("unit", "-"), o.optString("meal", "-"), o.optString("dish", "").trim(),
+                o.optString("match").trim(), o.optString("variation").trim(), o.optString("new_variation").trim(), o.optString("brand").trim())
         }.filter { it.food.isNotBlank() }
     }
 
     /** Blocks for up to a couple of minutes: the model takes 20-50 s. */
-    fun read(url: String, text: String): List<Line> {
+    /**
+     * Your foods as the reader sees them, one per line: "lindt chocolate [product, Lindt]", "pancakes [recipe; variations:
+     * banana]". Sorted, so the list stays the same between reads and the cloud can reuse it.
+     */
+    fun foodList(data: Data): List<String> = data.foods.filter { !it.archived }.sortedBy { it.name.lowercase() }.map { f ->
+        val what = when {
+            f.product -> "product, ${f.brand}"
+            f.kind == Kind.INGREDIENT -> "produce"
+            f.kind == Kind.RESTAURANT -> "restaurant dish" + if (f.place.isNotBlank()) " at ${f.place}" else ""
+            else -> Kind.label(f.kind).lowercase() + if (f.variations.isEmpty()) "" else "; variations: " + f.variations.joinToString(", ") { it.name }
+        }
+        "${f.name} [$what]"
+    }
+
+    fun read(url: String, text: String, foods: List<String> = emptyList()): List<Line> {
         val c = URL(url).openConnection() as HttpURLConnection
         try {
             c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 10_000; c.readTimeout = 180_000
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            c.outputStream.use { it.write(JSONObject().put("text", text).toString().toByteArray()) }
+            c.outputStream.use { it.write(JSONObject().put("text", text).put("foods", org.json.JSONArray(foods)).toString().toByteArray()) }
             val body = (if (c.responseCode < 400) c.inputStream else c.errorStream ?: c.inputStream).bufferedReader().use { it.readText() }
             return parse(body)
         } finally { c.disconnect() }
@@ -59,6 +76,14 @@ object AiReader {
         }
     }
 
+    /** What the cloud reader said the line is, when that is one of your foods; else null and the app decides. */
+    fun picked(l: Line, data: Data): Matcher.Match? {
+        val f = data.foodByName[l.match.lowercase()] ?: return null
+        val v = f.variations.firstOrNull { it.name.equals(l.variation, true) }
+        val brand = if (!f.product && f.kind == Kind.INGREDIENT && l.brand.isNotBlank() && !f.name.contains(l.brand, true)) l.brand else ""
+        return Matcher.Match(f, v?.id, brand, if (v == null && f.made) l.newVariation else "")
+    }
+
     /** What the reader found, as meal items linked to your foods where it can tell which, grouped by meal, with hints. */
     fun items(lines: List<Line>, data: Data): List<Found> {
         var meal = lines.firstOrNull { it.meal != "-" }?.meal ?: "-"
@@ -66,13 +91,13 @@ object AiReader {
         val plates = lines.filter { it.dish.isNotBlank() }.groupingBy { it.dish.lowercase() }.eachCount().filterValues { it > 1 }.keys
         return lines.map { l ->
             if (l.meal != "-") meal = l.meal
-            val m = Matcher.decide(l.food, data)
+            val m = picked(l, data) ?: Matcher.decide(l.food, data)
             val f = m.food
             val text = amountText(l, f, data)
             val g = Amount.grams(text, f, m.variation) ?: 0.0
             val k = f?.let { data.per100(it, m.variation) }?.takeIf { g > 0 }?.let { it * g / 100 }
             Found(meal, Item(f?.id, f?.name ?: l.food, g, if (text == num(g, 1)) "" else text, k, m.variation),
-                Hint(l.food, m.brand, m.newVariation, l.dish.lowercase().takeIf { it in plates } ?: ""))
+                Hint(l.food, m.brand.ifBlank { if (f == null) l.brand else "" }, m.newVariation, l.dish.lowercase().takeIf { it in plates } ?: ""))
         }
     }
 }
