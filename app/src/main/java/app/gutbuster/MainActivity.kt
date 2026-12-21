@@ -110,6 +110,7 @@ class MainActivity : ComponentActivity() {
             mapsWaiting = { mapsWaiting },
             shared = shared,
             clearShared = { shared.value = null },
+            readText = BuildConfig.PARSE_URL.takeIf { it.isNotBlank() }?.let { u -> { t: String -> AiReader.read(u, t) } },
             offSearch = { q -> if (q.trim().all { it.isDigit() } && q.trim().length >= 8) listOfNotNull(OpenFoodFacts.byBarcode(q)) else OpenFoodFacts.search(q) },
         )
         setContent { AppUi(repo, actions) }
@@ -145,6 +146,8 @@ class Actions(
     val shared: StateFlow<MapsLink.Shared?> = MutableStateFlow(null), val clearShared: () -> Unit = {},
     /** Open Food Facts: a name, or a barcode. Blocks; called off the main thread. */
     val offSearch: (String) -> List<OffProduct> = { emptyList() },
+    /** Read with AI on the home server; null when the app was built without its address. Blocks; called off the main thread. */
+    val readText: ((String) -> List<AiReader.Line>)? = null,
 )
 
 /** Pages that open over the tabs. Forms keep their state (draft) on the page, so it survives a page opened on top. */
@@ -190,7 +193,8 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
                 BackHandler { nav.close() }
                 Box(Modifier.systemBarsPadding().imePadding()) {
                     when (top) {
-                        is Page.Meal -> MealForm(data, top, actions, save = { save(listOf(it) + data.newPlace(it.place)); nav.close() }, delete = { repo.delete(it); nav.close() }, nav)
+                        is Page.Meal -> MealForm(data, top, actions, save = { save(listOf(it) + data.newPlace(it.place)); nav.close() }, delete = { repo.delete(it); nav.close() }, nav,
+                            saveMany = { es -> save(es + es.flatMap { data.newPlace(it.place) }.distinctBy { it.name.lowercase() }); nav.close() })
                         is Page.EditFood -> FoodForm(data, top, actions, save = { fs ->
                             save(followRenames(data, fs) + fs.flatMap { data.newPlace(it.place) }.distinctBy { it.name.lowercase() }); nav.close()
                             val next = fs.firstOrNull { it.previous == top.food.id }

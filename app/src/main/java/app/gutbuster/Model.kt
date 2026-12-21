@@ -540,6 +540,7 @@ fun kcal(x: Double?) = x?.let { "%,d".format(it.roundToInt()) } ?: "?"
 object ListParser {
     private val gramsRe = Regex("""(\d+(?:[.,]\d+)?)\s*(?:g|gr|grams?)\b""", RegexOption.IGNORE_CASE)
     private val kcalRe = Regex("""(\d+(?:[.,]\d+)?)\s*(?:kcal|cal|calories)\b""", RegexOption.IGNORE_CASE)
+    private val bareRe = Regex("""(?<=\s)(\d+(?:[.,]\d+)?)\s*$""")
     private val labelRe = Regex("""\s*\b(?:for|at)\s+(?:my\s+|a\s+)?((?:second\s+)?(?:breakfast|brunch|lunch|dinner|tea|supper|snack|elevenses))\b""", RegexOption.IGNORE_CASE)
     private val leadRe = Regex("""^\s*(?:(?:today|yesterday|this morning|tonight)\s+)?(?:i\s+)?(?:had|ate)\s+""", RegexOption.IGNORE_CASE)
 
@@ -553,9 +554,11 @@ object ListParser {
     fun parse(text: String, data: Data): List<Item> =
         text.split(Regex("""[,;\n]|\.(?!\d)""")).map { it.trim() }.filter { it.isNotEmpty() }.map { part0 ->
             val part = part0.replace(leadRe, "")
-            val g = gramsRe.find(part)?.groupValues?.get(1)?.replace(',', '.')?.toDouble()
             val k = kcalRe.find(part)?.groupValues?.get(1)?.replace(',', '.')?.toDouble()
-            val name = part.replace(gramsRe, " ").replace(kcalRe, " ").replace(Regex("""\s+"""), " ").trim()
+            // a number at the end with no unit is grams, as in the sheet: "panettone 123"
+            val bare = if (gramsRe.containsMatchIn(part) || k != null) null else bareRe.find(part)
+            val g = gramsRe.find(part)?.groupValues?.get(1)?.replace(',', '.')?.toDouble() ?: bare?.groupValues?.get(1)?.replace(',', '.')?.toDouble()
+            val name = part.replace(gramsRe, " ").replace(kcalRe, " ").let { if (bare != null) it.replace(bareRe, " ") else it }.replace(Regex("""\s+"""), " ").trim()
                 .removeSuffix(" of").removePrefix("of ").trim().ifEmpty { "?" }
             val f = match(name, data)
             val per100 = f?.let { data.per100(it) }

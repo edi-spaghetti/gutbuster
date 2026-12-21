@@ -1,12 +1,14 @@
 import java.util.Properties
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 // Where the app looks for updates: kept in local.properties (not in git) as updates.url. Empty = no update checks.
-val updateUrl = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
-    .getProperty("updates.url", "")
+val localProps = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
+val updateUrl = localProps.getProperty("updates.url", "")
+// The home server's text reader (Read with AI), also only in local.properties: parse.url. Empty = no AI button.
+val parseUrl = localProps.getProperty("parse.url", "")
 android {
     namespace = "app.gutbuster"
     compileSdk = 34
-    defaultConfig { applicationId = "app.gutbuster"; minSdk = 26; targetSdk = 34; versionCode = 11; versionName = "0.11"; buildConfigField("String", "UPDATE_URL", "\"$updateUrl\"") }
+    defaultConfig { applicationId = "app.gutbuster"; minSdk = 26; targetSdk = 34; versionCode = 12; versionName = "0.12"; buildConfigField("String", "UPDATE_URL", "\"$updateUrl\""); buildConfigField("String", "PARSE_URL", "\"$parseUrl\"") }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }

@@ -169,6 +169,10 @@ class MealDraft(data: Data, val entry: Entry?, date0: LocalDate, preset: Food?) 
     var query by mutableStateOf("")
     var open by mutableIntStateOf(-1)
     var picking by mutableIntStateOf(-1)
+    /** Read with AI: the text being read, what went wrong, and what it found when that spans several meals. */
+    var aiAsked by mutableStateOf<String?>(null)
+    var aiError by mutableStateOf("")
+    var aiFound by mutableStateOf<List<Pair<String, Item>>?>(null)
 
     init { entry?.items?.forEach { add(it) }; preset?.let { addFood(data, it) } }
 
@@ -207,7 +211,8 @@ class MealDraft(data: Data, val entry: Entry?, date0: LocalDate, preset: Food?) 
 }
 
 @Composable
-fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Unit, delete: (Entry) -> Unit, nav: Nav) {
+fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Unit, delete: (Entry) -> Unit, nav: Nav,
+             saveMany: (List<Entry>) -> Unit = {}) {
     val d = page.draft ?: MealDraft(data, page.entry, page.date, page.food?.let { data.foodById[it] }).also { page.draft = it }
     val entry = d.entry
     val all = d.items.indices.map { d.built(data, it) }
@@ -215,6 +220,21 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
     val missing = all.count { it.kcal == null }
     val q = d.query.trim()
 
+    d.aiAsked?.let { text ->
+        LaunchedEffect(text) {
+            d.aiError = ""
+            try {
+                val found = AiReader.items(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { actions.readText!!(text) }, data)
+                val meals = found.map { it.first }.filter { it != "-" }.distinct()
+                if (found.isEmpty()) d.aiError = "No food found in that"
+                else if (meals.size <= 1) {
+                    if (d.label.isBlank()) meals.firstOrNull()?.let { d.label = it }
+                    found.forEach { d.add(it.second) }; d.query = ""
+                } else { d.aiFound = found; d.query = "" }
+            } catch (e: Exception) { d.aiError = "Couldn't read it: ${e.message}" }
+            d.aiAsked = null
+        }
+    }
     fun saveIt() = save((entry ?: Entry(date = d.date)).copy(date = d.date, items = all, name = d.name.trim(), label = d.label.trim(),
         place = d.place.trim(), notes = d.notes.trim()))
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -236,6 +256,7 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
                 Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.headlineSmall,
                 color = if (missing > 0) Amber else MaterialTheme.colorScheme.onSurface)
         }
+        d.aiFound?.let { found -> item { AiMeals(found, d, saveMany) } }
         items(all.size) { i -> if (i < d.items.size) MealItemRow(data, d, i, d.built(data, i)) }
         item {
             val here = data.foods.filter { it.kind == Kind.RESTAURANT && !it.archived && it.place.trim().equals(d.place.trim(), true) && d.place.isNotBlank() }
@@ -253,7 +274,7 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
         }
         if (q.isNotEmpty()) {
             val parsed = ListParser.parseMeal(q, data)
-            val isList = parsed.items.size > 1 || Regex("""\d\s*(g|kcal)\b""").containsMatchIn(q)
+            val isList = parsed.items.size > 1 || Regex("""\d\s*(g|kcal)\b|\s\d+(?:[.,]\d+)?\s*$""").containsMatchIn(q)
             item {
                 if (isList) OutlinedButton({
                     if (d.label.isBlank()) parsed.label?.let { d.label = it }
@@ -261,6 +282,7 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
                 }, Modifier.fillMaxWidth().testTag("addlist")) {
                     Text("Add ${parsed.items.size} " + if (parsed.items.size == 1) "thing" else "things: " + parsed.items.joinToString(", ") { it.name }, maxLines = 2)
                 }
+                if (actions.readText != null) AiButton(d, q)
             }
             items(suggestions(data, q, 8), key = { it.id }) { f -> FoodRow(data, f) { d.addFood(data, f); d.query = "" } }
             item {
@@ -276,6 +298,8 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
                     }
                 }
             }
+        } else if (d.aiAsked != null || d.aiError.isNotBlank()) {
+            item { AiButton(d, d.aiAsked ?: "") }
         } else if (d.items.isEmpty()) {
             item { Text("Recent", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge) }
             items(suggestions(data, "", 12), key = { it.id }) { f -> FoodRow(data, f) { d.addFood(data, f) } }
@@ -364,6 +388,43 @@ fun Breakdown(data: Data, f: Food, grams: Double, variation: String?) {
                 Text(kcal(p.kcal), Modifier.width(56.dp), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End,
                     color = if (p.kcal == null) Amber else MaterialTheme.colorScheme.onSurface)
             }
+        }
+    }
+}
+
+/** "Read with AI", then while it reads a progress bar, and what went wrong if it did. */
+@Composable
+fun AiButton(d: MealDraft, q: String) {
+    Column(Modifier.padding(vertical = 4.dp)) {
+        if (d.aiAsked != null) {
+            Text("Reading with AI… usually 20 to 50 s", style = MaterialTheme.typography.bodySmall)
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 6.dp))
+        } else if (q.isNotBlank()) OutlinedButton({ d.aiAsked = q }, Modifier.fillMaxWidth().testTag("airead")) { Text("✨ Read with AI") }
+        if (d.aiError.isNotBlank()) Text(d.aiError, color = Amber, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** What the reader found when it spans several meals: save each as its own meal, or put them all in this one. */
+@Composable
+fun AiMeals(found: List<Pair<String, Item>>, d: MealDraft, saveMany: (List<Entry>) -> Unit) {
+    val meals = found.groupBy({ it.first }, { it.second })
+    Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Found ${plural(found.size, "thing")} in ${meals.size} meals", fontWeight = FontWeight.SemiBold)
+            meals.forEach { (m, items) ->
+                Text("${if (m == "-") "other" else m}: " + items.joinToString(", ") { (if (it.foodId == null) "? " else "") + it.name },
+                    Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall)
+            }
+            if (found.any { it.second.foodId == null }) Text("? = not one of your foods yet: it saves as an estimate to fill in.",
+                Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = Amber)
+            Row(Modifier.padding(top = 8.dp)) {
+                if (d.items.isEmpty()) Button({
+                    saveMany(meals.map { (m, items) -> Entry(date = d.date, items = items, label = if (m == "-") "" else m, place = d.place.trim()) })
+                }, Modifier.weight(1f).testTag("aisavemany")) { Text("Save as ${meals.size} meals") }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton({ found.forEach { d.add(it.second) }; d.aiFound = null }, Modifier.weight(1f).testTag("aiaddall")) { Text("All in this meal") }
+            }
+            TextButton({ d.aiFound = null }) { Text("Discard") }
         }
     }
 }

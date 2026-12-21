@@ -331,6 +331,57 @@ class AppTest {
         compose.onNodeWithText("2 to fill in: the total is missing them").assertExists()
     }
 
+    @Test fun bareNumbersAreGrams() {
+        val data = FakeRepo(sample()).data.value
+        val items = ListParser.parse("porridge oats 80, whole milk 12.5, steak 3 kcal", data)
+        assertEquals(listOf(80.0, 12.5, 0.0), items.map { it.grams })
+        assertEquals(listOf("porridge oats", "whole milk", "steak"), items.map { it.name })
+        assertEquals(300.0, items[0].kcal!!, 1e-9)
+    }
+
+    @Test fun theAiReadersAnswerIsMatchedToMyFoods() {
+        val data = FakeRepo(sample()).data.value
+        val lines = AiReader.parse("""{"items": [{"food": "oats", "amount": 80, "unit": "g", "meal": "breakfast"},
+            {"food": "milk", "amount": null, "unit": "-", "meal": "-"}, {"food": "porridge", "amount": 2, "unit": "portion", "meal": "-"},
+            {"food": "beef shin ramen", "amount": 610, "unit": "g", "meal": "dinner"}], "secs": 20}""")
+        val found = AiReader.items(lines, data)
+        assertEquals(listOf("breakfast", "breakfast", "breakfast", "dinner"), found.map { it.first })
+        assertEquals(listOf("oats", "milk", "porridge", null), found.map { it.second.foodId })
+        assertEquals(300.0, found[0].second.kcal!!, 1e-9)
+        assertEquals(200.0, found[1].second.grams, 1e-9)                // milk: what was had last time
+        assertEquals("2 portion", found[2].second.gramsText)
+        assertEquals(Item(null, "beef shin ramen", 610.0), found[3].second)
+        assertThrows(IllegalStateException::class.java) { AiReader.parse("""{"error": "model: timed out"}""") }
+    }
+
+    /** A whole day said in one go is read on the home server and saved as one meal per meal it names. */
+    @Test fun aDayReadWithAiIsSavedAsSeveralMeals() {
+        val repo = FakeRepo(sample())
+        val reader = { _: String -> listOf(AiReader.Line("oats", 80.0, "g", "breakfast"), AiReader.Line("whole milk", 200.0, "ml", "-"),
+            AiReader.Line("beef shin ramen", 610.0, "g", "dinner")) }
+        compose.setContent { AppUi(repo, Actions(readText = reader)) }
+        compose.onNodeWithText("＋ Log food").tap()
+        compose.onNodeWithTag("search").performTextInput("80g of oats and some milk for breakfast, ramen for dinner")
+        compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("airead"))
+        compose.onNodeWithTag("airead").tap()
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("aisavemany").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("dinner: ? beef shin ramen").assertExists()
+        compose.onNodeWithTag("aisavemany").tap()
+        val es = repo.data.value.entries.filter { it.date == today && it.label.isNotBlank() }.associateBy { it.label }
+        assertEquals(432.0, es["breakfast"]!!.kcal!!, 1e-9)
+        assertTrue(es["dinner"]!!.pending)
+    }
+
+    @Test fun oneMealReadWithAiGoesIntoTheForm() {
+        val repo = FakeRepo(sample())
+        compose.setContent { AppUi(repo, Actions(readText = { listOf(AiReader.Line("porridge oats", 80.0, "g", "-")) })) }
+        compose.onNodeWithText("＋ Log food").tap()
+        compose.onNodeWithTag("search").performTextInput("a bowl of oats")
+        compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("airead"))
+        compose.onNodeWithTag("airead").tap()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("300 kcal").fetchSemanticsNodes().isNotEmpty() }
+    }
+
     @Test fun aSentenceOrListIsLoggedAsOneMeal() {
         val repo = FakeRepo(sample())
         compose.setContent { AppUi(repo) }
