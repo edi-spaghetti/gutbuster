@@ -6,6 +6,10 @@
             <!-- Places shared from Google Maps (Share > Gutbuster) link a restaurant to its Maps entry. -->
             <intent-filter><action android:name="android.intent.action.SEND" /><category android:name="android.intent.category.DEFAULT" /><data android:mimeType="text/plain" /></intent-filter>
         </activity>
+        <!-- The camera app saves a photo for Draft with AI here (cache/photos); it is shrunk, sent and not kept. -->
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
+        </provider>
         <!-- Ask Play services to fetch the barcode scanner when the app is installed, not on first scan. -->
         <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />
     </application>

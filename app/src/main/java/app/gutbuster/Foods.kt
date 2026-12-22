@@ -161,10 +161,19 @@ fun RatioLine(c: Calc.RatioCheck?) {
 class Components(start: List<Item>) {
     val items = mutableStateListOf(*start.toTypedArray())
     val texts = mutableStateListOf(*start.map { it.gramsText.ifBlank { num(it.grams, 1) } }.toTypedArray())
+    /** Per row, what Draft with AI said about it; null when added by hand. */
+    val guesses = mutableStateListOf<Guess?>(*arrayOfNulls(start.size))
     var picking by mutableIntStateOf(-1)   // -1 none, -2 adding, else swapping that row
 
-    fun add(f: Food) { items += Item(f.id, f.name, 0.0); texts += ""; picking = -1 }
-    fun removeAt(i: Int) { items.removeAt(i); texts.removeAt(i); picking = -1 }
+    /** [text] the amount it was drafted with: while it is unchanged the amount is still the model's; [kcal100] for one not linked to a food. */
+    data class Guess(val text: String, val estimated: Boolean, val note: String, val kcal100: Double?)
+
+    fun add(f: Food) { items += Item(f.id, f.name, 0.0); texts += ""; guesses += null; picking = -1 }
+    fun add(i: Item, text: String, guess: Guess? = null) { items += i; texts += text; guesses += guess }
+    fun clear() { items.clear(); texts.clear(); guesses.clear(); picking = -1 }
+    fun removeAt(i: Int) { items.removeAt(i); texts.removeAt(i); guesses.removeAt(i); picking = -1 }
+    /** A row not linked to a food counts the kcal per 100 g the model gave it. */
+    fun withKcal(i: Int, it: Item): Item = if (it.foodId == null) guesses.getOrNull(i)?.kcal100?.let { k -> it.copy(kcal = k * it.grams / 100) } ?: it else it
     fun swap(i: Int, f: Food) { items[i] = items[i].copy(foodId = f.id, name = f.name, variation = null, kcal = null, role = null); picking = -1 }
     /** Next role for a part: its food's own, then each of the ratio's, then "extra". */
     fun cycleRole(i: Int, roles: List<String>, own: String) {
@@ -173,7 +182,7 @@ class Components(start: List<Item>) {
     }
     fun build(data: Data): List<Item> = items.mapIndexed { i, it ->
         val f = it.foodId?.let { id -> data.foodById[id] }
-        it.copy(grams = Amount.grams(texts[i], f, it.variation) ?: it.grams, gramsText = Expr.keep(texts[i]))
+        withKcal(i, it.copy(grams = Amount.grams(texts[i], f, it.variation) ?: it.grams, gramsText = Expr.keep(texts[i])))
     }
 }
 
@@ -185,10 +194,13 @@ fun ComponentList(data: Data, c: Components, selfId: String, nav: Nav, base: Lis
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).clickable { c.picking = if (c.picking == i) -1 else i }) {
                     Text(f?.let { x -> foodLabel(x) } ?: it.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val k = Calc.itemKcal(it.copy(grams = Amount.grams(c.texts[i], f, it.variation) ?: it.grams), data.foodById)
+                    val k = Calc.itemKcal(c.withKcal(i, it.copy(grams = Amount.grams(c.texts[i], f, it.variation) ?: it.grams)), data.foodById)
                     val changed = base != null && base.none { b -> b.foodId == it.foodId && b.name == it.name && b.grams == (Amount.grams(c.texts[i], f, it.variation) ?: it.grams) }
-                    Text((if (k == null) "no kcal value" else "${kcal(k)} kcal") + (if (f == null) " · estimate" else "") + if (changed) " · changed" else "",
-                        style = MaterialTheme.typography.bodySmall, color = if (k == null || changed) Amber else MaterialTheme.colorScheme.onSurfaceVariant)
+                    val guess = c.guesses.getOrNull(i)?.takeIf { g -> g.estimated && g.text == c.texts[i] }
+                    Text((if (k == null) "no kcal value" else "${kcal(k)} kcal") + (if (f == null) " · estimate" else "") + (if (changed) " · changed" else "") +
+                        (guess?.let { g -> " · AI guess" + if (g.note.isNotBlank()) ": ${g.note}" else "" } ?: ""),
+                        Modifier.testTag("partinfo$i"), style = MaterialTheme.typography.bodySmall,
+                        color = if (k == null || changed || guess != null) Amber else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (roles != null) {
                     val role = Calc.roleOf(it, data.foodById).let { r -> if (r in roles) r else "extra" }
@@ -199,7 +211,12 @@ fun ComponentList(data: Data, c: Components, selfId: String, nav: Nav, base: Lis
                 AmountField("g", c.texts[i], { v -> c.texts[i] = v }, Modifier.width(110.dp).testTag("part$i"), " g", f, it.variation)
                 TextButton({ c.removeAt(i) }) { Text("✕") }
             }
-            if (c.picking == i) FoodPicker(data, selfId, pick = { nf -> c.swap(i, nf) }, cancel = { c.picking = -1 }, start = "",
+            if (f == null && c.guesses.getOrNull(i) != null) Row {
+                TextButton({ c.picking = i }, Modifier.testTag("linkpart$i")) { Text("Link one of my foods") }
+                TextButton({ nav.open(Page.EditFood(Food(name = it.name, kcalPer100 = c.guesses[i]?.kcal100)) { nf -> if (i < c.items.size) c.swap(i, nf) }) },
+                    Modifier.testTag("newpart$i")) { Text("＋ Save as ingredient") }
+            }
+            if (c.picking == i) FoodPicker(data, selfId, pick = { nf -> c.swap(i, nf) }, cancel = { c.picking = -1 }, start = if (f == null) it.name else "",
                 title = "Swap ${it.name} for")
         }
         if (c.picking == -2) FoodPicker(data, selfId, pick = { c.add(it) }, cancel = { c.picking = -1 },
@@ -243,6 +260,28 @@ class FoodDraft(food: Food) {
     var asked by mutableStateOf<String?>(null)
     var found by mutableStateOf<List<OffProduct>?>(null)
     var lookupError by mutableStateOf("")
+    /** Draft with AI: open, what was typed, the photo (JPEG), drafting now, what went wrong, and the model that drafted it. */
+    var aiOpen by mutableStateOf(false)
+    var aiText by mutableStateOf("")
+    var aiPhoto by mutableStateOf<ByteArray?>(null)
+    var aiBusy by mutableStateOf(false)
+    var aiError by mutableStateOf("")
+    var aiDrafted by mutableStateOf<AiReader.Draft?>(null)
+
+    /** Puts a draft in the form: its ingredients replace the list, and it fills the name, cooked weight and portions left empty. */
+    fun useDraft(data: Data, dr: AiReader.Draft) {
+        parts.clear()
+        dr.items.forEach { di ->
+            val f = AiReader.draftFood(di, data)
+            val text = num(di.grams, 1)
+            parts.add(if (f != null) Item(f.id, f.name, di.grams) else Item(null, di.food, di.grams), text,
+                Components.Guess(text, di.estimated, di.note, di.kcal100))
+        }
+        if (name.isBlank()) name = dr.name
+        if (kind == Kind.RECIPE && finished.isBlank()) dr.cookedGrams?.let { finished = num(it, 1) }
+        if (makes.isBlank()) dr.portions?.let { makes = num(it, 1) }
+        aiDrafted = dr; aiOpen = false
+    }
     /** The lookup is for a barcode just scanned: a single match fills in a new product by itself. */
     var scanned by mutableStateOf(false)
 
@@ -380,11 +419,12 @@ fun FoodForm(data: Data, page: Page.EditFood, actions: Actions, save: (List<Food
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             AmountField("Batch size, g", d.fill, { d.fill = it }, Modifier.weight(1f).testTag("filltotal"), " g")
                             TextButton({
-                                Expr.eval(d.fill)?.let { t -> Calc.fromRatio(data, ratio, t).forEach { i -> d.parts.items += i; d.parts.texts += num(i.grams, 1) } }
+                                Expr.eval(d.fill)?.let { t -> Calc.fromRatio(data, ratio, t).forEach { i -> d.parts.add(i, num(i.grams, 1)) } }
                             }, Modifier.testTag("fillratio"), enabled = Expr.eval(d.fill) != null) { Text("Add in ratio") }
                         }
                     }
                 }
+                if (actions.draft != null) DraftWithAi(data, d, actions)
                 Text(if (d.kind == Kind.RESTAURANT) "What's on the plate (your best guess)" else "Made of", Modifier.padding(top = 16.dp),
                     style = MaterialTheme.typography.titleMedium)
                 ComponentList(data, d.parts, food.id, nav, roles = ratio?.roles)
@@ -685,6 +725,54 @@ fun CookView(data: Data, f: Food, factor: Double, variation: String?, actions: A
                     }
                 }
             }
+        }
+    }
+}
+
+/** Draft with AI: the ingredients and their raw weights from a list, a photo or both, put in the form as guesses to check. */
+@Composable
+fun DraftWithAi(data: Data, d: FoodDraft, actions: Actions) {
+    val draft = actions.draft ?: return
+    if (d.aiBusy) LaunchedEffect(Unit) {
+        d.aiError = ""
+        try {
+            val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { draft(d.aiText.trim(), d.aiPhoto, d.kind, AiReader.foodList(data)) }
+            if (r.items.isEmpty()) d.aiError = "The AI found no ingredients in that" else d.useDraft(data, r)
+        } catch (e: Exception) { d.aiError = "Couldn't draft it (${e.message})" }
+        d.aiBusy = false
+    }
+    Column(Modifier.padding(top = 12.dp)) {
+        if (!d.aiOpen && !d.aiBusy) OutlinedButton({ d.aiOpen = true }, Modifier.fillMaxWidth().testTag("draftai")) { Text("✨ Draft with AI from a list or photo") }
+        else Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(10.dp)) {
+                Text("Draft with AI", fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(d.aiText, { d.aiText = it }, Modifier.fillMaxWidth().testTag("drafttext"), enabled = !d.aiBusy,
+                    label = { Text("Ingredients, with any amounts you know") }, placeholder = { Text("1 kg chicken wings, a daikon, ginger, 4 tbsp soy sauce") })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (d.aiPhoto != null) {
+                        Text("Photo added", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton({ d.aiPhoto = null }, enabled = !d.aiBusy) { Text("Remove") }
+                    } else {
+                        TextButton({ actions.takePhoto { b -> if (b != null) d.aiPhoto = b } }, Modifier.testTag("takephoto")) { Text("📷 Take photo") }
+                        TextButton({ actions.choosePhoto { b -> if (b != null) d.aiPhoto = b } }, Modifier.testTag("choosephoto")) { Text("🖼 Choose photo") }
+                    }
+                }
+                if (d.aiBusy) {
+                    Text("Drafting… usually 5 to 15 s", style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                } else Row {
+                    Button({ d.aiBusy = true }, Modifier.weight(1f).testTag("dodraft"), enabled = d.aiText.isNotBlank() || d.aiPhoto != null) {
+                        Text(if (d.parts.items.isEmpty()) "Draft" else "Draft (replaces the ${d.parts.items.size} listed)", maxLines = 1)
+                    }
+                    TextButton({ d.aiOpen = false }) { Text("Close") }
+                }
+                if (d.aiError.isNotBlank()) Text(d.aiError, color = Amber, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        d.aiDrafted?.let { dr ->
+            Text("Drafted by AI: amounts marked \"AI guess\" are estimates, so change any you know." +
+                (if (d.kind == Kind.RECIPE && dr.cookedGrams != null) " The cooked weight is a guess too: weigh the dish if you can." else ""),
+                Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = Amber)
         }
     }
 }

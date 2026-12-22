@@ -4,6 +4,9 @@ Runs on the home server, listening on localhost only; the phone reaches it over 
     POST /parse  {"text": "...", "foods": ["lindt chocolate [product, Lindt]", "pancakes [recipe; variations: banana]", ...]}
               -> {"items": [{"food", "amount", "unit", "meal", "dish", "match", "variation", "new_variation", "brand"}],
                   "secs": 3.1, "reader": "cloud", "model": "..."}
+    POST /draft  {"text": "chicken wings, daikon, ginger, soy sauce", "image": "<base64 JPEG>", "kind": "recipe", "foods": [...]}
+              -> {"draft": {"name", "items": [{"food", "grams", "estimated", "note", "match", "kcal_per_100g"}],
+                  "cooked_grams", "portions"}, "secs", "reader", "model"}     (text, image or both; see draft.py)
     GET  /health -> {"ok": true, "reader": "...", "model": "..."}
 The app sends all the user's saved foods. Only "food", "amount", "unit", "meal" and "dish" are always there: the local
 reader leaves out the rest and the app then matches the names itself.
@@ -16,13 +19,13 @@ a restart or an app update:
 reader answers instead.
 Usage: python3 parse_server.py [port]      Test: python3 parse_server.py --test cases.json  ([{"text", "foods"}, ...])
 """
-import json, os, sys, time
+import base64, binascii, json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import reader_local
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULTS = {"reader": "local", "cloud_model": "claude-opus-5-5", "cloud_effort": "low", "local_model": "gemma3:4b",
+DEFAULTS = {"reader": "local", "cloud_model": "claude-opus-5-5", "cloud_effort": "low", "draft_effort": "medium", "local_model": "gemma3:4b",
             "fall_back_to_local": True}
 
 
@@ -48,6 +51,20 @@ def read(text, foods):
     return reader_local.read(text, foods, c["local_model"]), "local", c["local_model"]
 
 
+def draft(text, image, kind, foods):
+    """A recipe draft from the configured reader, and which reader and model gave it."""
+    c = config()
+    if c["reader"] == "cloud":
+        try:
+            import reader_cloud
+            return reader_cloud.draft(text, image, kind, foods, c["cloud_model"], c["draft_effort"]), "cloud", c["cloud_model"]
+        except Exception as e:
+            if not c["fall_back_to_local"]:
+                raise
+            sys.stderr.write(f"cloud draft failed, using local: {type(e).__name__}: {e}\n")
+    return reader_local.draft(text, image, kind, foods, c["local_model"]), "local", c["local_model"]
+
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, code, obj):
         b = json.dumps(obj, ensure_ascii=False).encode()
@@ -65,6 +82,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not found"})
 
     def do_POST(self):
+        if self.path == "/draft":
+            return self.do_draft()
         if self.path != "/parse":
             return self.reply(404, {"error": "not found"})
         try:
@@ -82,6 +101,27 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self.reply(502, {"error": f"reader: {type(e).__name__}: {e}"})
         self.reply(200, {"items": items, "secs": round(time.time() - t, 1), "reader": reader, "model": model})
+
+    def do_draft(self):
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            if n > 12_000_000:
+                return self.reply(413, {"error": "photo too big"})
+            body = json.loads(self.rfile.read(n) or b"{}")
+            text = str(body.get("text", "")).strip()[:4000]
+            image = base64.b64decode(body["image"]) if body.get("image") else None
+            kind = body.get("kind", "recipe") if body.get("kind") in ("recipe", "dish", "restaurant") else "recipe"
+            foods = [str(f) for f in body.get("foods", [])][:3000]
+        except (ValueError, AttributeError, binascii.Error):
+            return self.reply(400, {"error": "send JSON {\"text\": ..., \"image\": base64}"})
+        if not text and not image:
+            return self.reply(400, {"error": "no text or photo"})
+        t = time.time()
+        try:
+            d, reader, model = draft(text, image, kind, foods)
+        except Exception as e:
+            return self.reply(502, {"error": f"reader: {type(e).__name__}: {e}"})
+        self.reply(200, {"draft": d, "secs": round(time.time() - t, 1), "reader": reader, "model": model})
 
     def log_message(self, fmt, *args):  # no request text in the logs
         sys.stderr.write("%s %s\n" % (self.command, self.path))

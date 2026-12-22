@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.time.LocalDate
 import kotlin.concurrent.thread
+import androidx.core.content.FileProvider
 import com.google.android.gms.common.moduleinstall.ModuleInstall
 import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -48,6 +49,39 @@ class MainActivity : ComponentActivity() {
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         val done = imageDone; imageDone = null
         if (uri != null && done != null) try { done(storeImage(uri)) } catch (e: Exception) { toast("Could not use that picture: ${e.message}") }
+    }
+
+    // photos for Draft with AI: shrunk and sent, never kept
+    private var photoDone: ((ByteArray?) -> Unit)? = null
+    private var photoUri: Uri? = null
+    private val takePicture = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val done = photoDone; photoDone = null
+        done?.invoke(if (ok) photoUri?.let { photoBytes(it) } else null)
+    }
+    private val choosePicture = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val done = photoDone; photoDone = null
+        done?.invoke(uri?.let { photoBytes(it) })
+    }
+    private fun photoBytes(uri: Uri): ByteArray? = try {
+        val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+        val turn = when (android.media.ExifInterface(bytes.inputStream()).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f; android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f; else -> 0f
+        }
+        var bmp = scaled(bytes, 1568)
+        if (turn != 0f) bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, android.graphics.Matrix().apply { postRotate(turn) }, true)
+        java.io.ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+    } catch (e: Exception) { toast("Could not use that photo: ${e.message}"); null }
+
+    /** A picture no bigger than [max] pixels on its long side. */
+    private fun scaled(bytes: ByteArray, max: Int): Bitmap {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+        var sample = 1
+        while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= max) sample *= 2
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        val scale = minOf(1.0, max.toDouble() / maxOf(bmp.width, bmp.height))
+        return if (scale < 1) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
     }
 
     private fun write(uri: Uri?, text: () -> String) {
@@ -81,13 +115,7 @@ class MainActivity : ComponentActivity() {
     /** Pictures are copied in, shrunk to 1080 px, so they survive the original being deleted and fit in backups. */
     private fun storeImage(uri: Uri): String {
         val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-        var sample = 1
-        while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= 1080) sample *= 2
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-        val scale = minOf(1.0, 1080.0 / maxOf(bmp.width, bmp.height))
-        val out = if (scale < 1) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
+        val out = scaled(bytes, 1080)
         val name = newId() + ".jpg"
         val dir = Backups.images(this).apply { mkdirs() }
         File(dir, name).outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 85, it) }
@@ -117,6 +145,14 @@ class MainActivity : ComponentActivity() {
             clearShared = { shared.value = null },
             readText = BuildConfig.PARSE_URL.takeIf { it.isNotBlank() }?.let { u -> { t: String, foods: List<String> -> AiReader.read(u, t, foods) } },
             scan = ::scanBarcode,
+            draft = BuildConfig.PARSE_URL.takeIf { it.isNotBlank() }?.let { u -> { t: String, p: ByteArray?, k: String, foods: List<String> -> AiReader.draft(u, t, p, k, foods) } },
+            takePhoto = { done ->
+                photoDone = done
+                val f = File(cacheDir, "photos").apply { mkdirs() }.let { File(it, "draft.jpg") }.apply { delete() }
+                photoUri = FileProvider.getUriForFile(this, "$packageName.files", f)
+                try { takePicture.launch(photoUri!!) } catch (e: Exception) { photoDone = null; toast("Could not open the camera: ${e.message}") }
+            },
+            choosePhoto = { done -> photoDone = done; choosePicture.launch("image/*") },
             offSearch = { q -> if (q.trim().all { it.isDigit() } && q.trim().length >= 8) listOfNotNull(OpenFoodFacts.byBarcode(q)) else OpenFoodFacts.search(q) },
         )
         setContent { AppUi(repo, actions) }
@@ -168,6 +204,10 @@ class Actions(
     val shared: StateFlow<MapsLink.Shared?> = MutableStateFlow(null), val clearShared: () -> Unit = {},
     /** Open Food Facts: a name, or a barcode. Blocks; called off the main thread. */
     val offSearch: (String) -> List<OffProduct> = { emptyList() },
+    /** Draft with AI on the home server (text, photo as JPEG, kind, your foods); null when built without its address. Blocks. */
+    val draft: ((String, ByteArray?, String, List<String>) -> AiReader.Draft)? = null,
+    /** A photo for the AI, taken now or chosen, as a JPEG small enough to send; null if none. */
+    val takePhoto: ((ByteArray?) -> Unit) -> Unit = {}, val choosePhoto: ((ByteArray?) -> Unit) -> Unit = {},
     /** Scan a barcode with the camera: the callback gets the code, or null. Null when the phone can't. */
     val scan: (((String?) -> Unit) -> Unit)? = null,
     /** Read with AI on the home server (text, your foods); null when the app was built without its address. Blocks; off the main thread. */

@@ -4,7 +4,9 @@ matches them to the user's foods. Standard library only.
 Giving gemma3:4b the user's foods to choose from was tried (2026-12-21): it invented foods, dropped others and got
 slower, so the list is not sent to it.
 """
-import json, re, urllib.request
+import base64, json, re, urllib.request
+
+import draft as drafting
 
 OLLAMA = "http://127.0.0.1:11434/api/chat"
 UNITS = {"g", "ml", "piece", "slice", "portion", "-"}
@@ -72,3 +74,18 @@ def lines(out):
         meal = parts[3].lower() if parts[3].lower() in MEALS else "-"
         items.append({"food": food, "amount": amount, "unit": unit, "meal": meal, "dish": dash(parts[4]).lower()})
     return items
+
+
+def draft(text, image, kind, foods, model="gemma3:4b"):
+    """A recipe draft (see draft.py). gemma3 reads photos too, but guesses weights poorly; [foods] is not used."""
+    user = {"role": "user", "content": drafting.prompt(text, kind)}
+    if image:
+        user["images"] = [base64.b64encode(image).decode()]
+    body = json.dumps({"model": model, "stream": False, "keep_alive": "24h", "options": {"temperature": 0},
+                       "format": drafting.SCHEMA, "messages": [{"role": "system", "content": drafting.SYSTEM}, user]}).encode()
+    req = urllib.request.Request(OLLAMA, body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        d = drafting.clean(json.loads(json.load(r)["message"]["content"]))
+    for it in d["items"]:
+        it["match"] = ""   # the app matches the names itself
+    return d

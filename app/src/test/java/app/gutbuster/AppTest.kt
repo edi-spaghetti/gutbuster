@@ -155,6 +155,41 @@ class AppTest {
         assertEquals(156.25 + 150.9, e.kcal!!, 1e-6)
     }
 
+    /** A recipe drafted with AI from a list and a photo: matched foods, guessed amounts marked, the rest saved as new ingredients. */
+    @Test fun aRecipeIsDraftedWithAi() {
+        val repo = FakeRepo(sample())
+        var sent: Triple<String, Int, String>? = null
+        val draft = { t: String, p: ByteArray?, k: String, _: List<String> ->
+            sent = Triple(t, p?.size ?: 0, k)
+            AiReader.Draft("milk braised daikon", listOf(AiReader.DraftItem("milk", 500.0, false, "", "whole milk", 66.0),
+                AiReader.DraftItem("daikon", 600.0, true, "1 medium daikon", "", 18.0)), 900.0, 4.0, "test")
+        }
+        compose.setContent { AppUi(repo, Actions(draft = draft, choosePhoto = { done -> done(ByteArray(10)) })) }
+        compose.onNodeWithText("Foods").tap()
+        compose.onNodeWithText("＋ New").tap()
+        compose.onNodeWithText("Recipe").tap()
+        compose.onNodeWithTag("foodform").performScrollToNode(hasTestTag("draftai"))
+        compose.onNodeWithTag("draftai").tap()
+        compose.onNodeWithTag("drafttext").performTextInput("500 ml milk and a daikon")
+        compose.onNodeWithTag("choosephoto").tap()
+        compose.onNodeWithTag("dodraft").tap()
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("partinfo1", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(Triple("500 ml milk and a daikon", 10, "recipe"), sent)
+        compose.onNodeWithTag("name").assertTextContains("milk braised daikon")
+        compose.onNodeWithTag("partinfo1", useUnmergedTree = true).assertTextContains("AI guess: 1 medium daikon", substring = true)
+        compose.onNodeWithTag("partinfo0", useUnmergedTree = true).assertTextEquals("330 kcal")
+        compose.onNodeWithTag("madetotal").assertTextContains("438 kcal in all", substring = true)
+        // the daikon becomes an ingredient of its own, with the model's kcal
+        compose.onNodeWithTag("newpart1").tap()
+        compose.onNodeWithTag("per100").assertTextContains("18", substring = true)
+        compose.onNodeWithTag("savefood").tap()
+        val daikon = repo.data.value.foods.single { it.name == "daikon" }
+        compose.onNodeWithTag("savefood").tap()
+        val r = repo.data.value.foods.single { it.name == "milk braised daikon" }
+        assertEquals(listOf("milk" to 500.0, daikon.id to 600.0), r.items.map { it.foodId to it.grams })
+        assertEquals(900.0, r.finishedWeight!!, 0.0); assertEquals(4.0, r.makes!!, 0.0)
+    }
+
     /** A place shared from Google Maps after "Find on Maps" links to the place it was found for. */
     @Test fun aPlaceSharedFromMapsIsLinked() {
         val repo = FakeRepo(sample() + Entry(date = today, items = listOf(Item(null, "ramen", 0.0, "", 700.0)), place = "Noodle Bar"))

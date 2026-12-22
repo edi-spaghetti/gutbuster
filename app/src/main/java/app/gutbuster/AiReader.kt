@@ -25,6 +25,41 @@ object AiReader {
 
     data class Found(val meal: String, val item: Item, val hint: Hint)
 
+    /** Draft with AI: one ingredient and its raw weight; [estimated] when the model guessed the weight, [note] how. */
+    data class DraftItem(val food: String, val grams: Double, val estimated: Boolean, val note: String, val match: String, val kcal100: Double?)
+    /** A recipe, dish or plate drafted from a list, a photo or both: its ingredients, and the cooked weight and portions it guessed. */
+    data class Draft(val name: String, val items: List<DraftItem>, val cookedGrams: Double?, val portions: Double?, val model: String = "")
+
+    fun parseDraft(text: String): Draft {
+        val j = JSONObject(text)
+        if (j.has("error")) throw IllegalStateException(j.getString("error"))
+        val d = j.getJSONObject("draft")
+        fun num(o: JSONObject, k: String) = if (o.isNull(k)) null else o.optDouble(k).takeIf { !it.isNaN() }
+        val a = d.getJSONArray("items")
+        val items = (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+            DraftItem(o.optString("food").trim(), o.optDouble("grams", 0.0), o.optBoolean("estimated", true), o.optString("note").trim(),
+                o.optString("match").trim(), num(o, "kcal_per_100g"))
+        }.filter { it.food.isNotBlank() && it.grams > 0 }
+        return Draft(d.optString("name").trim(), items, num(d, "cooked_grams"), num(d, "portions"), j.optString("model"))
+    }
+
+    /** The saved food a drafted ingredient is: the model's pick when it names one of your foods, else the same name. */
+    fun draftFood(it: DraftItem, data: Data): Food? =
+        data.foodByName[it.match.substringBefore(" [").lowercase().trim()]?.takeIf { f -> !f.archived } ?: ListParser.exact(it.food, data)?.takeIf { f -> !f.archived }
+
+    /** Blocks: about 5-15 s on the cloud, longer on the local model. [url] is the reader's /parse address. */
+    fun draft(url: String, text: String, photo: ByteArray?, kind: String, foods: List<String>): Draft {
+        val c = URL(url.replace(Regex("/parse$"), "/draft")).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 10_000; c.readTimeout = 300_000
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            val body = JSONObject().put("text", text).put("kind", kind).put("foods", org.json.JSONArray(foods))
+            if (photo != null) body.put("image", java.util.Base64.getEncoder().encodeToString(photo))
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            return parseDraft((if (c.responseCode < 400) c.inputStream else c.errorStream ?: c.inputStream).bufferedReader().use { it.readText() })
+        } finally { c.disconnect() }
+    }
+
     fun parse(text: String): List<Line> {
         val j = JSONObject(text)
         if (j.has("error")) throw IllegalStateException(j.getString("error"))

@@ -2,6 +2,7 @@
   "reader": "cloud",
   "cloud_model": "claude-opus-5-5",
   "cloud_effort": "low",
+  "draft_effort": "medium",
   "local_model": "gemma3:4b",
   "fall_back_to_local": true
 }

@@ -7,6 +7,8 @@ import json
 
 import anthropic
 
+import draft as drafting
+
 UNITS = ["g", "ml", "piece", "slice", "portion", "-"]
 MEALS = ["breakfast", "lunch", "dinner", "snack", "-"]
 
@@ -96,3 +98,29 @@ def read(text, foods, model, effort="low"):
         it["meal"] = it["meal"] if it["meal"] in MEALS else "-"
         it["dish"] = it["dish"].strip().lower()
     return items
+
+
+def draft(text, image, kind, foods, model, effort="medium"):
+    """A recipe draft (see draft.py) from [text] and/or [image] (JPEG bytes), matched to [foods] where the model can tell."""
+    listed = "\n".join(foods) if foods else "(none saved)"
+    content = []
+    if image:
+        import base64
+        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(image).decode()}})
+    content.append({"type": "text", "text": drafting.prompt(text, kind)})
+    request = dict(
+        model=model,
+        max_tokens=16000,
+        system=[{"type": "text", "text": drafting.SYSTEM + "\n\nYOUR FOODS:\n" + listed, "cache_control": {"type": "ephemeral"}}],
+        messages=[{"role": "user", "content": content}],
+        output_config={"effort": effort, "format": {"type": "json_schema", "schema": drafting.SCHEMA}},
+    )
+    if model.startswith(("claude-opus-5", "claude-sonnet-5-5", "claude-fable")):
+        r = client().beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **request)
+    else:
+        r = client().messages.create(**request)
+    if r.stop_reason == "refusal":
+        raise RuntimeError("the model declined")
+    if r.stop_reason == "max_tokens":
+        raise RuntimeError("the answer was cut off")
+    return drafting.clean(json.loads(next(b.text for b in r.content if b.type == "text")))
