@@ -65,6 +65,7 @@ fun FoodsScreen(data: Data, nav: Nav) {
             items(shown, key = { it.id }) { f ->
                 Row(Modifier.fillMaxWidth().clickable { nav.open(if (f.made) Page.ViewFood(f.id) else Page.EditFood(f)) }.padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
+                    if (f.kind == Kind.RESTAURANT) Logo(data.website(f.place), 24.dp, Modifier.padding(end = 8.dp))
                     Column(Modifier.weight(1f)) {
                         Text(foodLabel(f) + if (f.archived) " (hidden)" else "", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val used = data.usage[f.id]?.count ?: 0
@@ -267,6 +268,12 @@ class FoodDraft(food: Food) {
     var aiBusy by mutableStateOf(false)
     var aiError by mutableStateOf("")
     var aiDrafted by mutableStateOf<AiReader.Draft?>(null)
+    /** Looking up a chain's published figures: the dish and place asked (null = not now), what came back, what went wrong. */
+    var pubAsked by mutableStateOf<Pair<String, String>?>(null)
+    var pubFound by mutableStateOf<AiReader.Published?>(null)
+    var pubError by mutableStateOf("")
+    /** The chain's website, found with its figures: saved on its place, for the logo. */
+    var website by mutableStateOf("")
 
     /** Puts a draft in the form: its ingredients replace the list, and it fills the name, cooked weight and portions left empty. */
     fun useDraft(data: Data, dr: AiReader.Draft) {
@@ -424,9 +431,13 @@ fun FoodForm(data: Data, page: Page.EditFood, actions: Actions, save: (List<Food
                         }
                     }
                 }
+                if (d.kind == Kind.RESTAURANT) PublishedFigures(d, actions)
                 if (actions.draft != null) DraftWithAi(data, d, actions)
-                Text(if (d.kind == Kind.RESTAURANT) "What's on the plate (your best guess)" else "Made of", Modifier.padding(top = 16.dp),
-                    style = MaterialTheme.typography.titleMedium)
+                Text(when {
+                    d.kind != Kind.RESTAURANT -> "Made of"
+                    Expr.eval(d.stated) != null -> "What's on the plate (optional: a check on the published kcal)"
+                    else -> "What's on the plate (your best guess)"
+                }, Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
                 ComponentList(data, d.parts, food.id, nav, roles = ratio?.roles)
                 if (ratio != null) RatioLine(Calc.ratioCheck(data, build(), items = d.parts.build(data)))
                 val b = build()
@@ -444,14 +455,17 @@ fun FoodForm(data: Data, page: Page.EditFood, actions: Actions, save: (List<Food
                         else -> "${num(w - raw)} g heavier than the ${num(raw)} g raw (water taken up)"
                     }, style = MaterialTheme.typography.bodySmall, color = if (w == null && d.kind == Kind.RECIPE) Amber else MaterialTheme.colorScheme.onSurfaceVariant)
                     AmountField("Makes how many portions (optional)", d.makes, { d.makes = it }, Modifier.fillMaxWidth())
-                } else {
-                    AmountField("Published kcal (chains), as a check", d.stated, { d.stated = it }, Modifier.fillMaxWidth())
                 }
-                Text(if (p == null) "Incomplete: something has no kcal value" else "${kcal(total)} kcal in all · ${kcal(p)} kcal / 100 g" +
-                    (Calc.portion(b)?.let { pw -> " · ${kcal(p * pw / 100)} a portion" } ?: ""),
-                    Modifier.padding(vertical = 8.dp).testTag("madetotal"), fontWeight = FontWeight.SemiBold, color = if (p == null) Amber else MaterialTheme.colorScheme.onSurface)
-                b.statedKcal?.let { s -> if (total != null) Text("Published ${kcal(s)}: your breakdown is ${if (total >= s) "+" else "-"}${kcal(kotlin.math.abs(total - s))}",
-                    style = MaterialTheme.typography.bodySmall) }
+                val s = b.statedKcal
+                Text(when {
+                    s != null -> "${kcal(s)} kcal a portion (published)" + if (Calc.weightKnown(b)) " · ${num(Calc.weight(b))} g · ${kcal(p)} kcal / 100 g" else ""
+                    p == null -> if (d.kind == Kind.RESTAURANT && b.items.isEmpty()) "No kcal yet: give the published kcal, or what's on the plate"
+                        else "Incomplete: something has no kcal value"
+                    else -> "${kcal(total)} kcal in all · ${kcal(p)} kcal / 100 g" + (Calc.portion(b)?.let { pw -> " · ${kcal(p * pw / 100)} a portion" } ?: "")
+                }, Modifier.padding(vertical = 8.dp).testTag("madetotal"), fontWeight = FontWeight.SemiBold,
+                    color = if (p == null) Amber else MaterialTheme.colorScheme.onSurface)
+                if (s != null && total != null && b.items.isNotEmpty()) Text("Your breakdown: ${kcal(total)} kcal, ${if (total >= s) "+" else "-"}${kcal(kotlin.math.abs(total - s))} on the published figure",
+                    style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(d.source, { d.source = it }, Modifier.fillMaxWidth(), label = { Text("Source (link, book, video...)") }, singleLine = true)
                 Text("Steps", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
             }
@@ -465,16 +479,23 @@ fun FoodForm(data: Data, page: Page.EditFood, actions: Actions, save: (List<Food
         item {
             if (existing) {
                 val users = data.usersOf(food.id)
+                val meals = data.mealsWith(food.id).size
+                var asking by remember { mutableStateOf(false) }
                 Spacer(Modifier.height(24.dp))
-                if (users.isEmpty() && food.id !in data.logged) OutlinedButton({ delete(food) }, Modifier.fillMaxWidth()) { Text("Delete") }
-                else {
-                    Text(if (users.isEmpty()) "In your log, so it can only be hidden" else "Used in ${users.joinToString { it.name }}", style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton({ save(listOf(food.copy(archived = !food.archived))) }, Modifier.fillMaxWidth()) {
-                        Text(if (food.archived) "Show in search again" else "Hide from search")
-                    }
+                OutlinedButton({ if (users.isEmpty() && meals == 0) delete(food) else asking = true }, Modifier.fillMaxWidth().testTag("deletefood")) { Text("Delete") }
+                OutlinedButton({ save(listOf(food.copy(archived = !food.archived))) }, Modifier.fillMaxWidth().testTag("hidefood")) {
+                    Text(if (food.archived) "Show in search again" else "Hide from search (keep it)")
                 }
                 Text("Logged meals keep their kcal whatever happens to the food.", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (asking) AlertDialog({ asking = false },
+                    title = { Text("Delete ${food.name}?") },
+                    text = { Text(listOfNotNull(
+                        if (meals > 0) "It's in ${plural(meals, "meal")}: they keep its name and kcal, but won't be linked to it any more." else null,
+                        if (users.isNotEmpty()) "${users.joinToString { it.name }} keep${if (users.size == 1) "s" else ""} it as a fixed estimate, with the same kcal." else null,
+                    ).joinToString("\n\n")) },
+                    confirmButton = { TextButton({ asking = false; delete(food) }, Modifier.testTag("confirmdelete")) { Text("Delete") } },
+                    dismissButton = { TextButton({ asking = false }) { Text("Cancel") } })
             }
         }
     }}
@@ -564,18 +585,24 @@ fun FoodView(data: Data, f: Food, nav: Nav) {
     FormTop(f.name, nav.close) { TextButton({ nav.open(Page.EditFood(f)) }) { Text("Edit") } }
     LazyColumn(Modifier.weight(1f).testTag("foodview"), contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
-            Text(Kind.label(f.kind) + if (f.place.isNotBlank()) " · ${f.place}" else "", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (f.kind == Kind.RESTAURANT) Logo(data.website(f.place), 28.dp, Modifier.padding(end = 8.dp))
+                Text(Kind.label(f.kind) + if (f.place.isNotBlank()) " · ${f.place}" else "", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            }
             if (f.archived) data.foodById[data.latest(f.id)]?.takeIf { it.id != f.id }?.let { n ->
                 Text("Older version, kept for past meals. Newest: ${n.name} ›", Modifier.clickable { nav.open(Page.ViewFood(n.id)) }.padding(vertical = 4.dp), color = Amber)
             }
-            Text(if (p == null) "Incomplete: something has no kcal value" else "${kcal(p)} kcal / 100 g · ${kcal(total)} kcal in ${num(weight)} g",
-                fontWeight = FontWeight.SemiBold, color = if (p == null) Amber else MaterialTheme.colorScheme.onSurface)
+            Text(when {
+                Calc.published(f) -> "${kcal(f.statedKcal)} kcal a portion (published)" + if (Calc.weightKnown(f)) " · ${num(weight)} g · ${kcal(p)} kcal / 100 g" else ""
+                p == null -> "Incomplete: something has no kcal value"
+                else -> "${kcal(p)} kcal / 100 g · ${kcal(total)} kcal in ${num(weight)} g"
+            }, fontWeight = FontWeight.SemiBold, color = if (p == null) Amber else MaterialTheme.colorScheme.onSurface)
             if (f.kind != Kind.RESTAURANT) Text(when (val w = f.weighedFor(vid)) {
                 null -> "Not weighed after cooking: assumes no water lost"
                 else -> "Weighed after cooking: ${num(w)} g from ${num(rawW)} g raw" + if (w < rawW) " (${num((rawW - w) * 100 / rawW)}% water lost)" else ""
             }, style = MaterialTheme.typography.bodySmall, color = if (f.weighedFor(vid) == null && f.kind == Kind.RECIPE) Amber else MaterialTheme.colorScheme.onSurfaceVariant)
-            Calc.portion(f, vid)?.let { pw -> if (p != null) Text("A portion: ${num(pw)} g, ${kcal(p * pw / 100)} kcal", style = MaterialTheme.typography.bodySmall) }
-            f.statedKcal?.let { s -> Text("Published: ${kcal(s)} kcal", style = MaterialTheme.typography.bodySmall) }
+            if (!Calc.published(f)) Calc.portion(f, vid)?.let { pw -> if (p != null) Text("A portion: ${num(pw)} g, ${kcal(p * pw / 100)} kcal", style = MaterialTheme.typography.bodySmall) }
+            if (Calc.published(f) && f.items.isNotEmpty()) total?.let { t -> Text("Your breakdown: ${kcal(t)} kcal", style = MaterialTheme.typography.bodySmall) }
             RatioLine(Calc.ratioCheck(data, f, vid))
             if (f.notes.isNotBlank()) Text(f.notes, style = MaterialTheme.typography.bodySmall)
             if (f.source.isNotBlank()) Text("Source: ${f.source}", style = MaterialTheme.typography.bodySmall)
@@ -773,6 +800,58 @@ fun DraftWithAi(data: Data, d: FoodDraft, actions: Actions) {
             Text("Drafted by AI: amounts marked \"AI guess\" are estimates, so change any you know." +
                 (if (d.kind == Kind.RECIPE && dr.cookedGrams != null) " The cooked weight is a guess too: weigh the dish if you can." else ""),
                 Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = Amber)
+        }
+    }
+}
+
+/** A chain's published kcal for a restaurant dish (and its weight, if given): typed in, or found on the web by the AI. */
+@Composable
+fun PublishedFigures(d: FoodDraft, actions: Actions) {
+    Text("Published by the chain", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+    Text("Chains publish the kcal of what they sell. With that, you log it as 1 portion: no weighing.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row {
+        AmountField("kcal a portion", d.stated, { d.stated = it }, Modifier.weight(1f).testTag("statedkcal"), " kcal")
+        Spacer(Modifier.width(8.dp))
+        AmountField("Its weight, g (if given)", d.finished, { d.finished = it }, Modifier.weight(1f).testTag("portionweight"), " g")
+    }
+    val look = actions.published ?: return
+    val dish = d.name.trim(); val place = d.place.trim()
+    OutlinedButton({ d.pubFound = null; d.pubError = ""; d.pubAsked = dish to place }, Modifier.fillMaxWidth().testTag("lookuppublished"),
+        enabled = dish.isNotBlank() && place.isNotBlank() && d.pubAsked == null) {
+        Text(if (d.pubAsked != null) "Searching the web…" else "🔍 Look up ${place.ifBlank { "the chain" }}'s figures")
+    }
+    d.pubAsked?.let { (n, p) ->
+        LaunchedEffect(n to p) {
+            try { d.pubFound = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { look(n, p) } }
+            catch (e: Exception) { d.pubError = "Couldn't look it up: ${e.message}" }
+            d.pubAsked = null
+        }
+        LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
+        Text("Usually 10 to 20 s", style = MaterialTheme.typography.bodySmall)
+    }
+    if (d.pubError.isNotBlank()) Text(d.pubError, style = MaterialTheme.typography.bodySmall, color = Amber)
+    d.pubFound?.let { r ->
+        Card(Modifier.fillMaxWidth().padding(vertical = 6.dp).testTag("publishedfound")) {
+            Column(Modifier.padding(12.dp)) {
+                if (r.found) {
+                    Text("${r.name.ifBlank { dish }}: ${kcal(r.kcal)} kcal" + (r.grams?.let { " · ${num(it)} g" } ?: ""), fontWeight = FontWeight.SemiBold)
+                    if (r.note.isNotBlank()) Text(r.note, style = MaterialTheme.typography.bodySmall)
+                    if (r.source.isNotBlank()) Text(r.source, Modifier.clickable { actions.openUrl(r.source) }, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row {
+                        Button({
+                            d.stated = num(r.kcal!!, 1); r.grams?.let { d.finished = num(it, 1) }
+                            if (r.source.isNotBlank()) d.source = r.source
+                            d.website = r.website; d.pubFound = null
+                        }, Modifier.testTag("usepublished")) { Text("Use these") }
+                        TextButton({ d.pubFound = null }) { Text("Close") }
+                    }
+                } else {
+                    Text("No published figure found" + if (r.note.isNotBlank()) ": ${r.note}" else ".", style = MaterialTheme.typography.bodySmall)
+                    TextButton({ d.pubFound = null }) { Text("Close") }
+                }
+            }
         }
     }
 }

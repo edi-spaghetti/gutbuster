@@ -70,7 +70,7 @@ class AppTest {
     @Test fun productsAndPlacesSurviveABackupRoundTrip() {
         val crisps = Food("ty", "Tyrrell's Lightly Sea Salted", 500.0, brand = "Tyrrell's", barcode = "5060042640744",
             nutrients = mapOf("protein" to 7.4, "salt" to 0.36), portions = listOf(Portion("pack", 40.0)))
-        val place = Place("pl", "Noodle Bar", "1 Some Street", "https://maps.app.goo.gl/abc", "Noodle Bar", "go early")
+        val place = Place("pl", "Noodle Bar", "1 Some Street", "https://maps.app.goo.gl/abc", "Noodle Bar", "go early", "noodlebar.example")
         val repo = FakeRepo(sample() + crisps + place)
         val back = FakeRepo(Json.parseBackup(Json.backup(repo.data.value, null)).items).data.value
         assertEquals(crisps, back.foodById["ty"]); assertTrue(back.foodById["ty"]!!.product)
@@ -367,7 +367,7 @@ class AppTest {
         compose.onNodeWithText("breakfast").tap()
         compose.onNodeWithTag("search").performTextInput("oats")
         compose.onNodeWithText("porridge oats", substring = true).tap()
-        compose.onNodeWithTag("amount0").assertTextContains("199-59")   // last amount used comes back
+        compose.onNodeWithTag("amount0").assert(!hasText("199-59", substring = true))   // starts blank, not at the last amount
         compose.onNodeWithTag("amount0").performTextClearance()
         compose.onNodeWithTag("amount0").performTextInput("80")
         compose.onAllNodesWithText("300 kcal")[0].assertExists()
@@ -410,7 +410,7 @@ class AppTest {
         assertEquals(listOf("breakfast", "breakfast", "breakfast", "dinner"), found.map { it.meal })
         assertEquals(listOf("oats", "milk", "porridge", null), found.map { it.item.foodId })
         assertEquals(300.0, found[0].item.kcal!!, 1e-9)
-        assertEquals(200.0, found[1].item.grams, 1e-9)                // milk: what was had last time
+        assertEquals(0.0, found[1].item.grams, 1e-9); assertEquals("", found[1].item.gramsText)   // milk: no amount said, none given
         assertEquals("2 portion", found[2].item.gramsText)
         assertEquals(Item(null, "beef shin ramen", 610.0), found[3].item)
         assertThrows(IllegalStateException::class.java) { AiReader.parse("""{"error": "model: timed out"}""") }
@@ -559,7 +559,7 @@ class AppTest {
         compose.onNodeWithTag("pick").performTextInput("oats")
         compose.onNodeWithText("porridge oats", substring = true).tap()
         compose.onNodeWithTag("part0").performTextInput("100")
-        compose.onNodeWithText("Published kcal (chains), as a check").assertExists()
+        compose.onNodeWithTag("statedkcal").assertExists()
         compose.onNodeWithTag("madetotal").assertTextContains("375 kcal in all", substring = true)
         compose.onNodeWithTag("savefood").tap()
         val dish = repo.data.value.foods.single { it.name == "oat bake" }
@@ -576,6 +576,61 @@ class AppTest {
         compose.onNodeWithText("＋ oat bake").tap()
         compose.onNodeWithTag("mealform").performScrollToNode(hasText("375 kcal"))
         assertTrue(compose.onAllNodesWithText("375 kcal").fetchSemanticsNodes().size >= 2)   // + the meal total and its row
+    }
+
+    @Test fun aFoodInTheLogAndInARecipeCanBeDeleted() {
+        val repo = FakeRepo(sample())
+        val before = repo.data.value
+        val meals = before.mealsWith("oats").associate { it.id to it.kcal }
+        val porridge = before.per100(before.foodById.getValue("porridge"))!!
+        compose.setContent { AppUi(repo) }
+        compose.onNodeWithText("Foods").tap()
+        compose.onNodeWithText("porridge oats").tap()
+        compose.onNodeWithTag("foodform").performScrollToNode(hasTestTag("deletefood"))
+        compose.onNodeWithTag("deletefood").tap()
+        compose.onNodeWithText("It's in 1 meal", substring = true).assertExists()
+        compose.onNodeWithTag("confirmdelete").tap()
+        val d = repo.data.value
+        assertNull(d.foodById["oats"])
+        assertEquals(porridge, d.per100(d.foodById.getValue("porridge"))!!, 1e-9)    // the recipe keeps it as a fixed estimate
+        assertEquals(null, d.foodById.getValue("porridge").items[0].foodId)
+        meals.forEach { (id, k) -> val e = d.entries.single { it.id == id }; assertEquals(k, e.kcal); assertEquals("porridge oats", e.items.single().name) }
+        assertTrue(d.entries.none { e -> e.items.any { it.foodId == "oats" } })
+    }
+
+    @Test fun aChainsPublishedKcalIsWhatTheDishCounts() {
+        // logged before it had a value: "1 portion" of nothing yet
+        val bake = Food("bk", "chicken bake", kind = Kind.RESTAURANT, place = "Bakery Chain", makes = 1.0)
+        val early = Entry(date = today, items = listOf(Item("bk", "chicken bake", 0.0, "1 portion")))
+        val repo = FakeRepo(sample() + bake + early + Place("pc", "Bakery Chain"))
+        var asked: Pair<String, String>? = null
+        val actions = Actions(published = { dish, place -> asked = dish to place
+            AiReader.Published(true, "Chicken Bake", 424.0, null, "https://example.com/chicken-bake", "bakerychain.example", "UK menu") })
+        compose.setContent { AppUi(repo, actions) }
+        compose.onNodeWithText("Foods").tap()
+        compose.onNodeWithText("chicken bake", substring = true).tap()
+        compose.onNodeWithText("Edit").tap()
+        compose.onNodeWithTag("lookuppublished").tap()
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("usepublished").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("chicken bake" to "Bakery Chain", asked)
+        compose.onNodeWithText("Chicken Bake: 424 kcal").assertExists()
+        compose.onNodeWithTag("usepublished").tap()
+        compose.onNodeWithTag("madetotal").assertTextContains("424 kcal a portion (published)", substring = true)
+        compose.onNodeWithTag("savefood").tap()
+        val d = repo.data.value
+        val saved = d.foodById.getValue("bk")
+        assertEquals(424.0, saved.statedKcal!!, 1e-9); assertEquals("https://example.com/chicken-bake", saved.source)
+        assertEquals("bakerychain.example", d.place("Bakery Chain")!!.website)    // for its logo
+        // a portion is the published kcal, with no weight known
+        assertEquals(424.0, Amount.grams("1 portion", saved)!! * d.per100(saved)!! / 100, 1e-9)
+        // the meal logged before it had a value is filled in
+        compose.waitForIdle()
+        assertEquals(424.0, repo.data.value.entries.single { it.id == early.id }.kcal!!, 1e-9)
+        // and logging it again starts at one portion
+        val m = MealDraft(d, null, today, saved)
+        assertEquals("1 portion", m.amounts.single()); assertEquals(424.0, m.built(d, 0).kcal!!, 1e-9)
+        // other foods start blank
+        assertEquals("", MealDraft(d, null, today, d.foodById.getValue("milk")).amounts.single())
     }
 
     @Test fun recipeScalesCooksAndHasVariations() {

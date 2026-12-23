@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        Logos.dir = File(cacheDir, "logos")
         val actions = Actions(
             exportCsv = { saveCsv.launch("gutbuster-log-${LocalDate.now()}.csv") },
             backup = { saveBackup.launch("gutbuster-backup-${LocalDate.now()}.json") },
@@ -145,6 +146,7 @@ class MainActivity : ComponentActivity() {
             clearShared = { shared.value = null },
             readText = BuildConfig.PARSE_URL.takeIf { it.isNotBlank() }?.let { u -> { t: String, foods: List<String> -> AiReader.read(u, t, foods) } },
             scan = ::scanBarcode,
+            published = BuildConfig.PARSE_URL.takeIf { it.isNotBlank() }?.let { u -> { dish: String, place: String -> AiReader.published(u, dish, place) } },
             draft = BuildConfig.PARSE_URL.takeIf { it.isNotBlank() }?.let { u -> { t: String, p: ByteArray?, k: String, foods: List<String> -> AiReader.draft(u, t, p, k, foods) } },
             takePhoto = { done ->
                 photoDone = done
@@ -210,6 +212,8 @@ class Actions(
     val takePhoto: ((ByteArray?) -> Unit) -> Unit = {}, val choosePhoto: ((ByteArray?) -> Unit) -> Unit = {},
     /** Scan a barcode with the camera: the callback gets the code, or null. Null when the phone can't. */
     val scan: (((String?) -> Unit) -> Unit)? = null,
+    /** A chain's published kcal for a dish (dish, place), found by the AI on the web; null without the server. Blocks. */
+    val published: ((String, String) -> AiReader.Published)? = null,
     /** Read with AI on the home server (text, your foods); null when the app was built without its address. Blocks; off the main thread. */
     val readText: ((String, List<String>) -> List<AiReader.Line>)? = null,
 )
@@ -261,11 +265,14 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
                         is Page.Meal -> MealForm(data, top, actions, save = { save(listOf(it) + data.newPlace(it.place)); nav.close() }, delete = { repo.delete(it); nav.close() }, nav,
                             saveMany = { es -> save(es + es.flatMap { data.newPlace(it.place) }.distinctBy { it.name.lowercase() }); nav.close() })
                         is Page.EditFood -> FoodForm(data, top, actions, save = { fs ->
-                            save(followRenames(data, fs) + fs.flatMap { data.newPlace(it.place) }.distinctBy { it.name.lowercase() }); nav.close()
+                            save(followRenames(data, fs) + data.placesFor(fs, top.draft?.website.orEmpty())); nav.close()
                             val next = fs.firstOrNull { it.previous == top.food.id }
                             if (next != null && stack.lastOrNull() == Page.ViewFood(top.food.id)) { nav.close(); nav.open(Page.ViewFood(next.id)) }
                             top.then?.invoke(next ?: fs.first())
-                        }, delete = { repo.delete(it); nav.close() }, nav)
+                        }, delete = { f ->
+                            // its page, if open under this one, closes itself once the food is gone
+                            save(unlinkFood(data, f)); repo.delete(f); nav.close()
+                        }, nav)
                         is Page.ViewFood -> data.foodById[top.id]?.let { FoodView(data, it, nav) } ?: SideEffect { nav.close() }
                         is Page.Cook -> data.foodById[top.id]?.let { CookView(data, it, top.factor, top.variation, actions, nav.close) } ?: SideEffect { nav.close() }
                         is Page.EditVariation -> data.foodById[top.food]?.let { f -> VariationForm(data, f, top, save = { fs ->

@@ -76,7 +76,13 @@ fun TodayScreen(data: Data, day: LocalDate, setDay: (LocalDate) -> Unit, save: (
                 }
             }
             item { DayNoteRow(data, day, save, delete) }
-            items(entries, key = { it.id }) { e -> EntryRow(e) { nav.open(Page.Meal(day, e)) } }
+            items(entries, key = { it.id }) { e ->
+                // the chain's logo: where the meal was, or the restaurant dish in it
+                val site = data.website(e.place).ifBlank {
+                    e.items.firstNotNullOfOrNull { i -> i.foodId?.let { data.foodById[it] }?.takeIf { it.kind == Kind.RESTAURANT }?.let { data.website(it.place).ifBlank { null } } }.orEmpty()
+                }
+                EntryRow(e, site) { nav.open(Page.Meal(day, e)) }
+            }
             if (entries.isEmpty()) item { Text("Nothing logged.", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         ExtendedFloatingActionButton({ nav.open(Page.Meal(day)) }, Modifier.align(Alignment.BottomEnd).padding(16.dp)) { Text("＋ Log food") }
@@ -84,8 +90,9 @@ fun TodayScreen(data: Data, day: LocalDate, setDay: (LocalDate) -> Unit, save: (
 }
 
 @Composable
-fun EntryRow(e: Entry, onClick: () -> Unit) {
+fun EntryRow(e: Entry, website: String = "", onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Logo(website, 28.dp, Modifier.padding(end = 10.dp))
         Column(Modifier.weight(1f)) {
             if (e.label.isNotBlank() || e.place.isNotBlank())
                 Text(listOf(e.label, e.place).filter { it.isNotBlank() }.joinToString(" · ").uppercase(), style = MaterialTheme.typography.labelSmall,
@@ -197,11 +204,10 @@ class MealDraft(data: Data, val entry: Entry?, date0: LocalDate, preset: Food?) 
         combining = null; open = -1; picking = -1
     }
 
-    /** A food with the amount you had last time (a portion for restaurant dishes), and the standard recipe. */
+    /** A food with no amount yet (a restaurant dish starts at one portion), and the standard recipe. */
     fun addFood(data: Data, f: Food) {
-        val last = data.usage[f.id]?.item
         items += Item(f.id, f.name, 0.0)
-        amounts += last?.let { it.gramsText.ifBlank { num(it.grams, 1) } } ?: if (f.kind == Kind.RESTAURANT || f.makes != null) "1 portion" else ""
+        amounts += if (f.kind == Kind.RESTAURANT) "1 portion" else ""
         kcals += ""
         hints += null
     }

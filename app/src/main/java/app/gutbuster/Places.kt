@@ -1,6 +1,15 @@
 package app.gutbuster
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.Dp
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -54,6 +63,60 @@ object MapsLink {
     }.getOrNull()
 }
 
+/**
+ * Chains' logos, by their website: Google's icon for the site, fetched once and kept in the app's cache (not in
+ * backups: it can always be fetched again). Only the website's name is sent.
+ */
+object Logos {
+    /** Where logos are kept; null (as in tests) = no logos. */
+    var dir: File? = null
+    private val seen = ConcurrentHashMap<String, Optional>()
+    class Optional(val bmp: ImageBitmap?)
+
+    fun domain(website: String) = website.trim().lowercase().removePrefix("https://").removePrefix("http://").removePrefix("www.")
+        .substringBefore('/').filter { it.isLetterOrDigit() || it == '.' || it == '-' }
+
+    /** Blocks: the logo for [website], or null when there is none or it can't be fetched. */
+    fun get(website: String): ImageBitmap? {
+        val d = dir ?: return null
+        val name = domain(website).takeIf { it.contains('.') } ?: return null
+        seen[name]?.let { return it.bmp }
+        val f = File(d, "$name.png")
+        if (f.length() == 0L) runCatching {
+            d.mkdirs()
+            val c = URL("https://www.google.com/s2/favicons?sz=128&domain=" + URLEncoder.encode(name, "UTF-8")).openConnection() as HttpURLConnection
+            c.connectTimeout = 8000; c.readTimeout = 8000
+            try { if (c.responseCode == 200) f.writeBytes(c.inputStream.readBytes()) } finally { c.disconnect() }
+        }
+        val bmp = if (f.length() > 0) android.graphics.BitmapFactory.decodeFile(f.path)?.asImageBitmap() else null
+        // a failed fetch is tried again next time the app starts
+        seen[name] = Optional(bmp)
+        return bmp
+    }
+}
+
+/** The logo of the chain at [website], if it has one; nothing otherwise. */
+@Composable
+fun Logo(website: String?, size: Dp = 20.dp, modifier: Modifier = Modifier) {
+    if (website.isNullOrBlank() || Logos.dir == null) return
+    val bmp by produceState<ImageBitmap?>(null, website) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Logos.get(website) } }
+    bmp?.let { Image(it, null, modifier.size(size).clip(RoundedCornerShape(4.dp))) }
+}
+
+/** The website of the place called [name], for its logo. */
+fun Data.website(name: String) = place(name)?.website.orEmpty()
+
+/** Places to save with [foods]: place names not saved yet, and the [website] found for a restaurant dish's place, if it has none. */
+fun Data.placesFor(foods: List<Food>, website: String = ""): List<Place> {
+    val out = foods.flatMap { newPlace(it.place) }.distinctBy { it.name.lowercase() }.toMutableList()
+    val name = foods.firstOrNull { it.kind == Kind.RESTAURANT }?.place?.trim().orEmpty()
+    if (website.isBlank() || name.isEmpty()) return out
+    val i = out.indexOfFirst { it.name.equals(name, true) }
+    if (i >= 0) out[i] = out[i].copy(website = website)
+    else place(name)?.takeIf { it.website.isBlank() }?.let { out += it.copy(website = website) }
+    return out
+}
+
 /** A place not saved yet, if [name] is new: meals and dishes saved with a place name add it to the places list. */
 fun Data.newPlace(name: String): List<Place> = if (name.isBlank() || place(name) != null) emptyList() else listOf(Place(name = name.trim()))
 
@@ -70,10 +133,13 @@ fun renamePlace(data: Data, old: String, p: Place): List<Any> {
 fun PlaceLink(data: Data, name: String, actions: Actions) {
     if (name.isBlank()) return
     val p = data.place(name)
-    if (p != null && p.linked) Text("📍 " + p.address.ifBlank { p.mapsName.ifBlank { "On Google Maps" } }, Modifier.fillMaxWidth()
-        .clickable { actions.openUrl(p.mapsUrl) }.padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
-        maxLines = 1, overflow = TextOverflow.Ellipsis)
-    else TextButton({ actions.findOnMaps(name.trim()) }, Modifier.testTag("findonmaps")) { Text("📍 Find \"${name.trim()}\" on Google Maps") }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Logo(p?.website, 24.dp, Modifier.padding(end = 8.dp))
+        if (p != null && p.linked) Text("📍 " + p.address.ifBlank { p.mapsName.ifBlank { "On Google Maps" } }, Modifier.weight(1f)
+            .clickable { actions.openUrl(p.mapsUrl) }.padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        else TextButton({ actions.findOnMaps(name.trim()) }, Modifier.testTag("findonmaps")) { Text("📍 Find \"${name.trim()}\" on Google Maps") }
+    }
 }
 
 @Composable
@@ -88,7 +154,8 @@ fun ColumnScope.PlaceList(data: Data, words: List<String>, nav: Nav) {
             val dishes = data.foods.count { it.kind == Kind.RESTAURANT && !it.archived && it.place.trim().equals(n, true) }
             val visits = data.visits[n.lowercase()] ?: 0
             Column(Modifier.fillMaxWidth().clickable { nav.open(Page.EditPlace(p ?: Place(name = n))) }.padding(vertical = 10.dp)) {
-                Row {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Logo(p?.website, 20.dp, Modifier.padding(end = 8.dp))
                     Text(n, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if (p?.linked == true) "📍 linked" else "not on Maps", style = MaterialTheme.typography.bodySmall,
                         color = if (p?.linked == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -108,6 +175,7 @@ class PlaceDraft(p: Place) {
     var notes by mutableStateOf(p.notes)
     var mapsUrl by mutableStateOf(p.mapsUrl)
     var mapsName by mutableStateOf(p.mapsName)
+    var website by mutableStateOf(p.website)
 }
 
 @Composable
@@ -121,7 +189,8 @@ fun PlaceForm(data: Data, page: Page.EditPlace, actions: Actions, save: (List<An
     val dishes = data.foods.filter { it.kind == Kind.RESTAURANT && !it.archived && it.place.trim().equals(p.name.trim(), true) }
     val visits = data.visits[p.name.trim().lowercase()] ?: 0
     val clash = d.name.isNotBlank() && data.place(d.name)?.let { it.id != p.id } == true
-    fun built() = p.copy(name = d.name.trim(), address = d.address.trim(), notes = d.notes.trim(), mapsUrl = d.mapsUrl.trim(), mapsName = d.mapsName.trim())
+    fun built() = p.copy(name = d.name.trim(), address = d.address.trim(), notes = d.notes.trim(), mapsUrl = d.mapsUrl.trim(), mapsName = d.mapsName.trim(),
+        website = Logos.domain(d.website))
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         FormTop(if (existing) "Place" else "New place", nav.close) {
             TextButton({ save(renamePlace(data, p.name, built())) }, Modifier.testTag("saveplace"), enabled = d.name.isNotBlank() && !clash) { Text("Save") }
@@ -149,6 +218,11 @@ fun PlaceForm(data: Data, page: Page.EditPlace, actions: Actions, save: (List<An
                     }, Modifier.fillMaxWidth().testTag("findplace"), enabled = d.name.isNotBlank()) { Text("Find on Google Maps") }
                 }
                 OutlinedTextField(d.address, { d.address = it }, Modifier.fillMaxWidth(), label = { Text("Address") })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(d.website, { d.website = it }, Modifier.weight(1f).testTag("website"), label = { Text("Website, for a chain's logo") },
+                        placeholder = { Text("chainname.co.uk") }, singleLine = true)
+                    Logo(Logos.domain(d.website), 32.dp, Modifier.padding(start = 8.dp))
+                }
                 OutlinedTextField(d.notes, { d.notes = it }, Modifier.fillMaxWidth(), label = { Text("Notes") })
                 if (visits > 0) Text(plural(visits, "meal") + " here", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall)
                 if (dishes.isNotEmpty()) Text("Dishes here", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)

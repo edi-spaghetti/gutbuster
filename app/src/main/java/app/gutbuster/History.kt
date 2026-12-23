@@ -31,6 +31,18 @@ fun followRenames(data: Data, saved: List<Food>): List<Any> {
         data.entries.filter { e -> e.items.any { it.foodId in names } }.map { it.copy(items = fix(it.items)) }
 }
 
+/**
+ * What changes when [f] is deleted: past meals keep its name and the kcal they were logged with, and recipes and
+ * dishes made with it keep it as a fixed estimate (its kcal for that amount), so no total changes.
+ */
+fun unlinkFood(data: Data, f: Food): List<Any> {
+    fun fix(items: List<Item>) = items.map { i ->
+        if (i.foodId != f.id) i else i.copy(foodId = null, variation = null, kcal = i.kcal ?: data.per100(f, i.variation)?.let { it * i.grams / 100 })
+    }
+    return data.usersOf(f.id).map { u -> u.copy(items = fix(u.items), variations = u.variations.map { it.copy(items = fix(it.items)) }) } +
+        data.mealsWith(f.id).map { it.copy(items = fix(it.items)) }
+}
+
 /** The logged meals with [id] in them, newest first. */
 fun Data.mealsWith(id: String) = entries.filter { e -> e.items.any { it.foodId == id } }.sortedByDescending { it.date }
 

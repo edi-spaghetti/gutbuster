@@ -60,6 +60,30 @@ object AiReader {
         } finally { c.disconnect() }
     }
 
+    /** What a chain publishes for one of its dishes: kcal a portion, the portion's weight if known, where it says so. */
+    data class Published(val found: Boolean, val name: String, val kcal: Double?, val grams: Double?, val source: String, val website: String, val note: String)
+
+    fun parsePublished(text: String): Published {
+        val j = JSONObject(text)
+        if (j.has("error")) throw IllegalStateException(j.getString("error"))
+        val o = j.getJSONObject("published")
+        fun dbl(k: String) = if (o.isNull(k)) null else o.optDouble(k).takeIf { !it.isNaN() && it > 0 }
+        val kcal = dbl("kcal")
+        return Published(o.optBoolean("found") && kcal != null, o.optString("name").trim(), kcal, dbl("grams"), o.optString("source").trim(),
+            o.optString("website").trim().lowercase(), o.optString("note").trim())
+    }
+
+    /** Blocks for up to a minute or two: the model searches the web. */
+    fun published(url: String, dish: String, place: String): Published {
+        val c = URL(url.replace(Regex("/parse$"), "/published")).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 10_000; c.readTimeout = 180_000
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            c.outputStream.use { it.write(JSONObject().put("dish", dish).put("place", place).toString().toByteArray()) }
+            return parsePublished((if (c.responseCode < 400) c.inputStream else c.errorStream ?: c.inputStream).bufferedReader().use { it.readText() })
+        } finally { c.disconnect() }
+    }
+
     fun parse(text: String): List<Line> {
         val j = JSONObject(text)
         if (j.has("error")) throw IllegalStateException(j.getString("error"))
@@ -99,11 +123,11 @@ object AiReader {
 
     /**
      * The amount as you would type it: "43", "2 slice", "1 portion". A number with no unit is grams from 20 up, else a count.
-     * A food with no amount gets what you had last time (a portion for dishes), like picking it from the list.
+     * A food with no amount gets none (a restaurant dish gets one portion), like picking it from the list.
      */
     fun amountText(l: Line, f: Food?, data: Data): String {
         val dish = f != null && (f.kind == Kind.RESTAURANT || f.makes != null)
-        val n = l.amount ?: return f?.let { data.usage[it.id]?.item }?.let { it.gramsText.ifBlank { num(it.grams, 1) } } ?: if (dish) "1 portion" else ""
+        val n = l.amount ?: return if (f?.kind == Kind.RESTAURANT) "1 portion" else ""
         return when {
             l.unit == "g" || l.unit == "ml" || (l.unit == "-" && n >= 20) -> num(n, 1)
             l.unit == "-" -> num(n, 1) + if (dish) " portion" else " piece"

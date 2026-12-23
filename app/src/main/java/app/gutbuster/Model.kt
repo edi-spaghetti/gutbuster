@@ -104,7 +104,10 @@ data class Food(
     val variations: List<Variation> = emptyList(),
     /** Restaurant dishes: where from. */
     val place: String = "",
-    /** Restaurant dishes: the kcal a chain publishes per portion, kept beside the breakdown as a check. */
+    /**
+     * Restaurant dishes: the kcal a chain publishes per portion. When set it is what the dish counts as, and the
+     * breakdown (if any) is only a check; [finishedWeight] is then the portion's published weight, if known.
+     */
     val statedKcal: Double? = null,
     /** The version this one replaced (Cassoulet v1 -> v2). */
     val previous: String? = null,
@@ -168,6 +171,8 @@ data class Exercise(
 data class Place(
     val id: String = newId(), val name: String, val address: String = "", val mapsUrl: String = "", val mapsName: String = "",
     val notes: String = "",
+    /** A chain's own website, "chainname.co.uk": where its logo comes from. */
+    val website: String = "",
 ) {
     val linked get() = mapsUrl.isNotBlank()
 }
@@ -266,11 +271,13 @@ object Calc {
     fun fillIns(data: Data): List<Entry> = data.entries.filter { it.pending }.mapNotNull { e ->
         var changed = false
         val items = e.items.map { i ->
-            if (i.kcal != null || i.grams <= 0) return@map i
+            if (i.kcal != null || (i.grams <= 0 && i.gramsText.isBlank())) return@map i
             val f = i.foodId?.let { data.foodById[it] } ?: data.foodByName[i.name.trim().lowercase()] ?: return@map i
             val p = data.per100(f, i.variation) ?: return@map i
+            // "1 portion" of a dish that had no weight yet was saved as 0 g: work it out again now it has one
+            val g = i.grams.takeIf { it > 0 } ?: Amount.grams(i.gramsText, f, i.variation)?.takeIf { it > 0 } ?: return@map i
             changed = true
-            i.copy(foodId = f.id, kcal = p * i.grams / 100)
+            i.copy(foodId = f.id, grams = g, kcal = p * g / 100)
         }
         if (changed) e.copy(items = items) else null
     }
@@ -279,8 +286,18 @@ object Calc {
 
     const val KCAL_PER_KG = 7700.0
 
+    /** A portion's weight when nothing says what it weighs: published per-portion dishes are logged in portions. */
+    const val UNWEIGHED_PORTION = 100.0
+
+    /** A restaurant dish counted by the kcal the chain publishes, not by its breakdown. */
+    fun published(f: Food) = f.kind == Kind.RESTAURANT && f.statedKcal != null
+
+    /** False when a published dish's weight is unknown, so its portion "weighs" [UNWEIGHED_PORTION] g. */
+    fun weightKnown(f: Food, variation: String? = null) = f.weighedFor(variation) != null || rawWeight(f, variation) > 0
+
     fun per100(f: Food, byId: Map<String, Food>, seen: Set<String>, variation: String? = null): Double? {
         if (!f.made) return f.kcalPer100
+        if (published(f)) return f.statedKcal!! * 100 / weight(f, variation)
         val items = f.itemsFor(variation)
         if (f.id in seen || items.isEmpty()) return null
         val total = madeKcal(f, byId, seen + f.id, variation) ?: return null
@@ -292,7 +309,7 @@ object Calc {
     fun rawWeight(f: Food, variation: String? = null) = f.itemsFor(variation).sumOf { it.grams }
 
     /** What the whole thing weighs when done: weighed after cooking, else the raw weight. */
-    fun weight(f: Food, variation: String? = null) = f.weighedFor(variation) ?: rawWeight(f, variation)
+    fun weight(f: Food, variation: String? = null) = f.weighedFor(variation) ?: rawWeight(f, variation).let { if (it <= 0 && published(f)) UNWEIGHED_PORTION else it }
 
     fun portion(f: Food, variation: String? = null): Double? = f.makes?.takeIf { it > 0 }?.let { weight(f, variation) / it }
         ?: if (f.kind == Kind.RESTAURANT) weight(f, variation) else null
@@ -313,7 +330,7 @@ object Calc {
         val out = LinkedHashMap<String, Part>()
         fun add(p: Part) { val o = out[p.key]; out[p.key] = if (o == null) p else o.copy(grams = o.grams + p.grams, kcal = if (o.kcal == null || p.kcal == null) null else o.kcal + p.kcal) }
         fun walk(f: Food, g: Double, v: String?, seen: Set<String>) {
-            if (!f.made) { add(Part(f.id, f.name, g, f.kcalPer100?.let { it * g / 100 })); return }
+            if (!f.made || published(f)) { add(Part(f.id, f.name, g, per100(f, data.foodById, emptySet(), v)?.let { it * g / 100 })); return }
             if (f.id in seen) return
             val w = weight(f, v); if (w <= 0) return
             val k = g / w
@@ -523,7 +540,8 @@ object Amount {
 
     /** The units [f] can be measured in, for hints. */
     fun units(f: Food, variation: String? = null): List<String> =
-        f.portions.map { "${it.name} = ${num(it.grams)} g" } + listOfNotNull(Calc.portion(f, variation)?.let { "portion = ${num(it)} g" })
+        f.portions.map { "${it.name} = ${num(it.grams)} g" } +
+            listOfNotNull(Calc.portion(f, variation)?.let { if (Calc.weightKnown(f, variation)) "portion = ${num(it)} g" else "portion" })
 }
 
 fun num(x: Double, dp: Int = 0): String =

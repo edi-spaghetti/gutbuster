@@ -110,7 +110,7 @@ object Json {
         is Ratio -> "ratio" to JSONObject().put("id", x.id).put("name", x.name).put("notes", x.notes)
             .put("parts", JSONArray(x.parts.map { JSONObject().put("role", it.role).put("parts", it.parts) }))
         is Place -> "place" to JSONObject().put("id", x.id).put("name", x.name).put("address", x.address).put("mapsUrl", x.mapsUrl)
-            .put("mapsName", x.mapsName).put("notes", x.notes)
+            .put("mapsName", x.mapsName).put("notes", x.notes).put("website", x.website)
         is DayNote -> "daynote" to JSONObject().put("id", x.id).put("date", x.date.toString()).put("text", x.text)
         else -> error("Unknown record")
     }
@@ -159,7 +159,7 @@ object Json {
     fun ratio(j: JSONObject) = Ratio(j.getString("id"), j.getString("name"),
         j.optJSONArray("parts").objs().map { RatioPart(it.getString("role"), it.getDouble("parts")) }, j.optString("notes"))
     fun place(j: JSONObject) = Place(j.getString("id"), j.getString("name"), j.optString("address"), j.optString("mapsUrl"),
-        j.optString("mapsName"), j.optString("notes"))
+        j.optString("mapsName"), j.optString("notes"), j.optString("website"))
     fun dayNote(j: JSONObject) = DayNote(j.getString("id"), LocalDate.parse(j.getString("date")), j.getString("text"))
 
     fun decode(kind: String, j: JSONObject): Any? = when (kind) {
