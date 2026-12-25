@@ -31,6 +31,15 @@ For each food they ate, one item:
 - brand: the brand or shop they named; else "".
 - dish: foods eaten together on one plate ("pancakes with maple syrup") all get the same short dish name; a food on
   its own gets "". When a saved dish is that whole plate, give one item matching the dish instead.
+- unit_grams: when the unit is piece, slice or portion (or "-" with a count, like "two sausages"), the weight in grams
+  of ONE of them as eaten, typical for that food and size ("large" or "small" said counts): one Cadbury Roses sweet
+  is about 8.5 g, one slice of bread about 36 g. Else null.
+For a food with match "" (not one of their saved foods), it will be saved for them, so also give:
+- save_as: the name to save it under, in the style of their saved foods: lower case, singular, no amount or size words;
+  for a named product, the product as sold, brand included ("cadbury roses"). Else "".
+- kind: "product" for a packaged product of a brand, "produce" for a generic food or ingredient, "dish" for something
+  cooked or put together (a curry, a sandwich). Else "".
+- kcal_per_100g: its energy in kcal per 100 g, from the pack for a product, else a typical figure. Null when matched.
 
 Split foods that were listed together into separate items unless they are one saved food or clearly one cooked dish
 ("beef shin ramen with egg"). Only foods they said; never add one."""
@@ -52,8 +61,13 @@ SCHEMA = {
                     "new_variation": {"type": "string"},
                     "brand": {"type": "string"},
                     "dish": {"type": "string"},
+                    "unit_grams": {"type": ["number", "null"]},
+                    "save_as": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["product", "produce", "dish", ""]},
+                    "kcal_per_100g": {"type": ["number", "null"]},
                 },
-                "required": ["food", "amount", "unit", "meal", "match", "variation", "new_variation", "brand", "dish"],
+                "required": ["food", "amount", "unit", "meal", "match", "variation", "new_variation", "brand", "dish",
+                             "unit_grams", "save_as", "kind", "kcal_per_100g"],
                 "additionalProperties": False,
             },
         }

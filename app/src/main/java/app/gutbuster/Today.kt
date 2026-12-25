@@ -180,6 +180,8 @@ class MealDraft(data: Data, val entry: Entry?, date0: LocalDate, preset: Food?) 
     var aiAsked by mutableStateOf<String?>(null)
     var aiError by mutableStateOf("")
     var aiFound by mutableStateOf<List<AiReader.Found>?>(null)
+    /** What it is doing after the reading: looking up new foods. */
+    var aiStage by mutableStateOf("")
     /** Per item, what Read with AI made of it (what was said, a brand, a new variation, its plate); null when typed or picked. */
     val hints = mutableStateListOf<AiReader.Hint?>()
     /** Items ticked to combine into one dish; null when not combining. */
@@ -235,19 +237,32 @@ class MealDraft(data: Data, val entry: Entry?, date0: LocalDate, preset: Food?) 
 
 @Composable
 fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Unit, delete: (Entry) -> Unit, nav: Nav,
-             saveMany: (List<Entry>) -> Unit = {}) {
+             saveMany: (List<Entry>) -> Unit = {}, saveFoods: (List<Food>) -> Unit = {}) {
     val d = page.draft ?: MealDraft(data, page.entry, page.date, page.food?.let { data.foodById[it] }).also { page.draft = it }
     val entry = d.entry
     val all = d.items.indices.map { d.built(data, it) }
     val total = Calc.mealKcal(all)
     val missing = all.count { it.kcal == null }
     val q = d.query.trim()
+    // What was typed, read as a list and searched: off the main thread, and only once typing pauses, so the keyboard
+    // stays quick however long the list gets (each keystroke used to re-read the whole list against every food)
+    val look by produceState<Look?>(null, q, data) {
+        if (q.isEmpty()) { value = null; return@produceState }
+        kotlinx.coroutines.delay(150)
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { Look(q, ListParser.parseMeal(q, data), suggestions(data, q, 8)) }
+    }
 
     d.aiAsked?.let { text ->
         LaunchedEffect(text) {
             d.aiError = ""
             try {
-                val found = AiReader.items(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { actions.readText!!(text, AiReader.foodList(data)) }, data)
+                val io = kotlinx.coroutines.Dispatchers.IO
+                val lines = kotlinx.coroutines.withContext(io) { actions.readText!!(text, AiReader.foodList(data)) }
+                // foods it found that you haven't saved, and weights for one piece, are saved first, so the log links to them
+                d.aiStage = "Looking up new foods…"
+                val prep = kotlinx.coroutines.withContext(io) { AiReader.prepare(lines, data, actions.offSearch) }
+                if (prep.foods.isNotEmpty()) saveFoods(prep.foods)
+                val found = AiReader.items(lines, prep.on(data), prep.added)
                 val meals = found.map { it.meal }.filter { it != "-" }.distinct()
                 if (found.isEmpty()) d.aiError = "No food found in that"
                 else if (meals.size <= 1) {
@@ -255,7 +270,7 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
                     found.forEach { d.add(it.item, it.hint) }; d.query = ""
                 } else { d.aiFound = found; d.query = "" }
             } catch (e: Exception) { d.aiError = "Couldn't read it: ${e.message}" }
-            d.aiAsked = null
+            d.aiAsked = null; d.aiStage = ""
         }
     }
     /** A scanned barcode: the product you saved with it, or a new product looked up on Open Food Facts. Either way, open for the amount. */
@@ -311,18 +326,18 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
             }
         }
         if (q.isNotEmpty()) {
-            val parsed = ListParser.parseMeal(q, data)
-            val isList = parsed.items.size > 1 || Regex("""\d\s*(g|kcal)\b|\s\d+(?:[.,]\d+)?\s*$""").containsMatchIn(q)
+            val l = look?.takeIf { it.q == q }
             item {
-                if (isList) OutlinedButton({
-                    if (d.label.isBlank()) parsed.label?.let { d.label = it }
-                    parsed.items.forEach { d.add(it) }; d.query = ""
+                if (l != null && l.isList) OutlinedButton({
+                    if (d.label.isBlank()) l.parsed.label?.let { d.label = it }
+                    l.parsed.items.forEach { d.add(it) }; d.query = ""
                 }, Modifier.fillMaxWidth().testTag("addlist")) {
-                    Text("Add ${parsed.items.size} " + if (parsed.items.size == 1) "thing" else "things: " + parsed.items.joinToString(", ") { it.name }, maxLines = 2)
+                    Text("Add ${l.parsed.items.size} " + if (l.parsed.items.size == 1) "thing" else "things: " + l.parsed.items.joinToString(", ") { it.name }, maxLines = 2)
                 }
                 if (actions.readText != null) AiButton(d, q)
             }
-            items(suggestions(data, q, 8), key = { it.id }) { f -> FoodRow(data, f) { d.addFood(data, f); d.query = "" } }
+            // the last results stay up while the next are worked out, so the list doesn't flicker
+            items(look?.found.orEmpty(), key = { it.id }) { f -> FoodRow(data, f) { d.addFood(data, f); d.query = "" } }
             item {
                 Row(Modifier.padding(vertical = 4.dp)) {
                     OutlinedButton({ d.add(Item(null, q, 0.0)); d.query = ""; d.open = d.items.lastIndex }, Modifier.weight(1f).testTag("estimate")) {
@@ -359,6 +374,11 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
 }
 }
 
+/** What the typed text [q] was read as: a list of things, and the foods it finds. */
+class Look(val q: String, val parsed: ListParser.Parsed, val found: List<Food>) {
+    val isList = parsed.items.size > 1 || Regex("""\d\s*(g|kcal)\b|\s\d+(?:[.,]\d+)?\s*$""").containsMatchIn(q)
+}
+
 @Composable
 fun FoodRow(data: Data, f: Food, onClick: () -> Unit) {
     val last = data.usage[f.id]?.item
@@ -392,18 +412,19 @@ fun MealItemRow(data: Data, d: MealDraft, i: Int, b: Item, nav: Nav) {
             Text(t, Modifier.fillMaxWidth().clickable { d.open = i }.padding(bottom = 2.dp), style = MaterialTheme.typography.bodySmall, color = Amber)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AmountField(if (f != null && Amount.units(f, cur.variation).isNotEmpty()) "g or portions" else "g", d.amounts[i], { v -> d.amounts[i] = v },
+            AmountField("g", d.amounts[i], { v -> d.amounts[i] = v },
                 Modifier.weight(1f).testTag("amount$i"), " g", f, cur.variation)
             Spacer(Modifier.width(8.dp))
             if (f == null) AmountField("kcal", d.kcals[i], { v -> d.kcals[i] = v }, Modifier.weight(1f).testTag("kcal$i"))
             else Text(if (b.kcal == null) "enter amount" else "${kcal(b.kcal)} kcal", Modifier.weight(1f),
                 color = if (b.kcal == null) Amber else MaterialTheme.colorScheme.onSurface)
         }
+        if (f != null) PieceChips(f, cur.variation, i) { g ->
+            // a piece adds its weight to the grams: the amount is always grams
+            d.amounts[i] = num((Amount.grams(d.amounts[i], f, cur.variation) ?: 0.0) + g, 1)
+        }
         if (d.open == i) Column(Modifier.padding(start = 8.dp, bottom = 8.dp)) {
             if (f != null) {
-                Amount.units(f, cur.variation).takeIf { u -> u.isNotEmpty() }?.let { u ->
-                    Text("Portions: " + u.joinToString(", "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
                 if (f.variations.isNotEmpty()) LazyRow {
                     item { FilterChip(cur.variation == null, { d.items[i] = cur.copy(variation = null, kcal = null) }, { Text("standard") }, Modifier.padding(end = 6.dp)) }
                     items(f.variations) { v -> FilterChip(cur.variation == v.id, { d.items[i] = cur.copy(variation = v.id, kcal = null) }, { Text(v.name) }, Modifier.padding(end = 6.dp)) }
@@ -418,6 +439,17 @@ fun MealItemRow(data: Data, d: MealDraft, i: Int, b: Item, nav: Nav) {
             if (d.picking == i) FoodPicker(data, null, pick = { nf -> d.link(i, nf); d.picking = -1 }, cancel = { d.picking = -1 }, start = cur.name)
         }
         HorizontalDivider(Modifier.padding(top = 4.dp))
+    }
+}
+
+/** Shortcuts for a food's pieces: "+1 slice · 36 g" adds 36 g. Only weights that are known. */
+@Composable
+fun PieceChips(f: Food, variation: String?, i: Int, add: (Double) -> Unit) {
+    val pieces = f.portions.filter { it.grams > 0 }.map { it.name to it.grams } +
+        listOfNotNull(Calc.portion(f, variation)?.takeIf { Calc.weightKnown(f, variation) && f.portions.none { p -> p.name == "portion" } }?.let { "portion" to it })
+    if (pieces.isEmpty()) return
+    LazyRow(Modifier.testTag("pieces$i")) {
+        items(pieces) { (name, g) -> AssistChip({ add(g) }, { Text("+1 $name · ${num(g, 1)} g") }, Modifier.padding(end = 6.dp)) }
     }
 }
 
@@ -443,7 +475,7 @@ fun Breakdown(data: Data, f: Food, grams: Double, variation: String?) {
 fun AiButton(d: MealDraft, q: String) {
     Column(Modifier.padding(vertical = 4.dp)) {
         if (d.aiAsked != null) {
-            Text("Reading with AI… usually 20 to 50 s", style = MaterialTheme.typography.bodySmall)
+            Text(d.aiStage.ifBlank { "Reading with AI…" }, style = MaterialTheme.typography.bodySmall)
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 6.dp))
         } else if (q.isNotBlank()) OutlinedButton({ d.aiAsked = q }, Modifier.fillMaxWidth().testTag("airead")) { Text("✨ Read with AI") }
         if (d.aiError.isNotBlank()) Text(d.aiError, color = Amber, style = MaterialTheme.typography.bodySmall)
@@ -480,7 +512,9 @@ fun HintLine(f: Food?, cur: Item, hint: AiReader.Hint?): String? {
     if (hint == null) return null
     val said = if (hint.said.equals(cur.name, true)) "" else "\"${hint.said}\": "
     return when {
+        hint.unweighed.isNotBlank() && cur.grams == 0.0 -> "${hint.unweighed} said: enter the grams"
         f == null -> "Not one of your foods yet: tap to link one or make it"
+        hint.added.isNotBlank() -> "New food saved (${if (hint.added == "AI estimate") "kcal is an AI estimate: check the pack" else hint.added})"
         hint.brand.isNotBlank() && !f.product -> said + "${hint.brand} said; make it a named product?"
         hint.newVariation.isNotBlank() && cur.variation == null -> said + "new variation \"${hint.newVariation}\"?"
         else -> null

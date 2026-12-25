@@ -30,9 +30,10 @@ object Pinyin {
  *  joined ("roujiamo"), spaced ("rou jia mo") and as initials ("rjm"). Apostrophes are ignored, so "tyrrells" finds Tyrrell's. */
 object Search {
     private val keys = ConcurrentHashMap<String, String>()
+    private val apostrophes = Regex("['’‘`]")
 
     /** Lower case, without apostrophes. */
-    fun norm(s: String) = s.lowercase().replace(Regex("['’‘`]"), "")
+    fun norm(s: String) = s.lowercase().replace(apostrophes, "")
 
     fun key(name: String, place: String = ""): String = keys.getOrPut("$name\u0000$place") {
         val base = norm("$name $place")

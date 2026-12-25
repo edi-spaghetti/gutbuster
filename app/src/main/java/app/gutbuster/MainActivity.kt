@@ -263,7 +263,8 @@ fun AppUi(repo: Repository, actions: Actions = Actions()) {
                 Box(Modifier.systemBarsPadding().imePadding()) {
                     when (top) {
                         is Page.Meal -> MealForm(data, top, actions, save = { save(listOf(it) + data.newPlace(it.place)); nav.close() }, delete = { repo.delete(it); nav.close() }, nav,
-                            saveMany = { es -> save(es + es.flatMap { data.newPlace(it.place) }.distinctBy { it.name.lowercase() }); nav.close() })
+                            saveMany = { es -> save(es + es.flatMap { data.newPlace(it.place) }.distinctBy { it.name.lowercase() }); nav.close() },
+                            saveFoods = { save(it) })
                         is Page.EditFood -> FoodForm(data, top, actions, save = { fs ->
                             save(followRenames(data, fs) + data.placesFor(fs, top.draft?.website.orEmpty())); nav.close()
                             val next = fs.firstOrNull { it.previous == top.food.id }

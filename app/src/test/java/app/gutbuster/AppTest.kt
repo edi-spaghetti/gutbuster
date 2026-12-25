@@ -147,6 +147,7 @@ class AppTest {
         compose.onNodeWithTag("savefood").tap()
         val crisps = repo.data.value.foods.single { it.barcode == "5060042641789" }
         assertEquals("Tyrrell's", crisps.brand); assertEquals(503.0, crisps.kcalPer100!!, 0.0)
+        compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("amount1"))
         compose.onNodeWithTag("amount1").performTextInput("30")
         compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("save"))
         compose.onNodeWithTag("save").tap()
@@ -366,6 +367,7 @@ class AppTest {
         compose.onNodeWithText("＋ Log food").tap()
         compose.onNodeWithText("breakfast").tap()
         compose.onNodeWithTag("search").performTextInput("oats")
+        compose.waitUntil(5000) { compose.onAllNodesWithText("porridge oats", substring = true).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("porridge oats", substring = true).tap()
         compose.onNodeWithTag("amount0").assert(!hasText("199-59", substring = true))   // starts blank, not at the last amount
         compose.onNodeWithTag("amount0").performTextClearance()
@@ -411,7 +413,8 @@ class AppTest {
         assertEquals(listOf("oats", "milk", "porridge", null), found.map { it.item.foodId })
         assertEquals(300.0, found[0].item.kcal!!, 1e-9)
         assertEquals(0.0, found[1].item.grams, 1e-9); assertEquals("", found[1].item.gramsText)   // milk: no amount said, none given
-        assertEquals("2 portion", found[2].item.gramsText)
+        // porridge has no weight for a portion and the reader gave none: left to fill in, in grams
+        assertEquals(0.0, found[2].item.grams, 1e-9); assertEquals("", found[2].item.gramsText); assertEquals("2 portion", found[2].hint.unweighed)
         assertEquals(Item(null, "beef shin ramen", 610.0), found[3].item)
         assertThrows(IllegalStateException::class.java) { AiReader.parse("""{"error": "model: timed out"}""") }
     }
@@ -498,6 +501,61 @@ class AppTest {
         assertEquals("breakfast", e.label)
     }
 
+    /**
+     * Foods a read finds that aren't yours yet are saved first (a product with Open Food Facts' figures, else the reader's
+     * kcal), and a count said ("2 roses") is logged in grams, keeping the weight of one on the food.
+     */
+    @Test fun aReadSavesNewFoodsAndWeighsPieces() {
+        val data = FakeRepo(sample() + Food("bread", "bread", 250.0)).data.value
+        val lines = AiReader.parse("""{"items": [
+            {"food": "cadbury roses", "amount": 2, "unit": "piece", "meal": "snack", "dish": "", "match": "", "variation": "", "new_variation": "", "brand": "Cadbury",
+             "unit_grams": 8.5, "save_as": "cadbury roses", "kind": "product", "kcal_per_100g": 450},
+            {"food": "candied lemon peel", "amount": 1, "unit": "piece", "meal": "snack", "dish": "", "match": "", "variation": "", "new_variation": "", "brand": "",
+             "unit_grams": 20, "save_as": "candied lemon peel", "kind": "produce", "kcal_per_100g": 300},
+            {"food": "toast", "amount": 2, "unit": "slice", "meal": "snack", "dish": "", "match": "bread", "variation": "", "new_variation": "", "brand": "",
+             "unit_grams": 36, "save_as": "", "kind": "", "kcal_per_100g": null},
+            {"food": "oats", "amount": 40, "unit": "g", "meal": "snack", "dish": "", "match": "porridge oats", "variation": "", "new_variation": "", "brand": "",
+             "unit_grams": null, "save_as": "", "kind": "", "kcal_per_100g": null}]}""")
+        val roses = OffProduct("123", "Roses", "Cadbury", "290 g", "", 497.0, mapOf("fat" to 23.0))
+        val prep = AiReader.prepare(lines, data) { q -> if (q.contains("roses")) listOf(OffProduct("9", "Roses tin", "Other", "", "", null, emptyMap()), roses) else emptyList() }
+        val byName = prep.foods.associateBy { it.name }
+        assertEquals(setOf("cadbury roses", "candied lemon peel", "bread"), byName.keys)
+        byName["cadbury roses"]!!.let { assertEquals(497.0, it.kcalPer100!!, 0.0); assertEquals("Cadbury", it.brand); assertEquals("123", it.barcode); assertTrue(it.product) }
+        byName["candied lemon peel"]!!.let { assertEquals(300.0, it.kcalPer100!!, 0.0); assertFalse(it.product); assertTrue(it.notes.contains("estimate")) }
+        assertTrue(Portion("piece", 8.5) in byName["cadbury roses"]!!.portions)   // and the pack, from Open Food Facts
+        assertEquals(listOf(Portion("slice", 36.0)), byName["bread"]!!.portions)
+        val found = AiReader.items(lines, prep.on(data), prep.added)
+        assertEquals(listOf(17.0, 20.0, 72.0, 40.0), found.map { it.item.grams })
+        assertEquals(listOf("", "", "", ""), found.map { it.item.gramsText })
+        assertEquals(17 * 4.97, found[0].item.kcal!!, 1e-9)
+        assertEquals(listOf("Open Food Facts", "AI estimate", "", ""), found.map { it.hint.added })
+        // a second read of the same food uses the saved one and its piece weight
+        val again = AiReader.prepare(listOf(AiReader.Line("cadbury roses", 3.0, "piece", "-", unitGrams = 9.0)), prep.on(data)) { emptyList() }
+        assertTrue(again.foods.isEmpty())
+        assertEquals(25.5, AiReader.items(listOf(AiReader.Line("cadbury roses", 3.0, "piece", "-")), prep.on(data)).single().item.grams, 1e-9)
+    }
+
+    /** In the form, Read with AI saves the new foods, and a food's pieces are shortcuts that add grams. */
+    @Test fun readWithAiSavesNewFoodsAndPiecesAddGrams() {
+        val repo = FakeRepo(sample())
+        val reader = { _: String, _: List<String> -> listOf(AiReader.Line("candied lemon peel", 1.0, "piece", "snack", unitGrams = 20.0,
+            saveAs = "candied lemon peel", kind = "produce", kcal100 = 300.0)) }
+        compose.setContent { AppUi(repo, Actions(readText = reader)) }
+        compose.onNodeWithText("＋ Log food").tap()
+        compose.onNodeWithTag("search").performTextInput("a large candied lemon peel")
+        compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("airead"))
+        compose.onNodeWithTag("airead").tap()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("60 kcal").fetchSemanticsNodes().isNotEmpty() }
+        val peel = repo.data.value.foods.single { it.name == "candied lemon peel" }
+        assertEquals(listOf(Portion("piece", 20.0)), peel.portions)
+        compose.onNodeWithTag("amount0").assertTextContains("20")
+        compose.onNodeWithText("+1 piece · 20 g").tap()
+        compose.onNodeWithTag("amount0").assertTextContains("40")
+        compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("save"))
+        compose.onNodeWithTag("save").tap()
+        assertEquals(listOf(peel.id to 40.0), repo.data.value.entries.single { it.label == "snack" }.items.map { it.foodId to it.grams })
+    }
+
     /** A whole day said in one go is read on the home server and saved as one meal per meal it names. */
     @Test fun aDayReadWithAiIsSavedAsSeveralMeals() {
         val repo = FakeRepo(sample())
@@ -531,6 +589,7 @@ class AppTest {
         compose.setContent { AppUi(repo) }
         compose.onNodeWithText("＋ Log food").tap()
         compose.onNodeWithTag("search").performTextInput("oats 80 g, milk 200 g, steak frites 900 kcal for dinner")
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("addlist").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("addlist").tap()
         compose.onNodeWithText("1,332 kcal").assertExists()      // 300 + 132 + 900
         compose.onNodeWithTag("mealform").performScrollToNode(hasTestTag("mealname"))

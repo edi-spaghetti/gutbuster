@@ -204,7 +204,7 @@ data class Data(
 
     /** kcal per 100 g; null when something inside has no value (or it loops back on itself). */
     fun per100(f: Food, variation: String? = null): Double? =
-        per100Cache.getOrPut(f.id + "/" + variation) { Calc.per100(f, foodById, emptySet(), variation) }
+        synchronized(per100Cache) { per100Cache.getOrPut(f.id + "/" + variation) { Calc.per100(f, foodById, emptySet(), variation) } }
 
     val foodByName: Map<String, Food> by lazy { foods.filter { !it.archived }.associateBy { it.name.trim().lowercase() } }
 

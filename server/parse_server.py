@@ -2,7 +2,8 @@
 
 Runs on the home server, listening on localhost only; the phone reaches it over the private network.
     POST /parse  {"text": "...", "foods": ["lindt chocolate [product, Lindt]", "pancakes [recipe; variations: banana]", ...]}
-              -> {"items": [{"food", "amount", "unit", "meal", "dish", "match", "variation", "new_variation", "brand"}],
+              -> {"items": [{"food", "amount", "unit", "meal", "dish", "match", "variation", "new_variation", "brand",
+                             "unit_grams", "save_as", "kind", "kcal_per_100g"}],
                   "secs": 3.1, "reader": "cloud", "model": "..."}
     POST /draft  {"text": "chicken wings, daikon, ginger, soy sauce", "image": "<base64 JPEG>", "kind": "recipe", "foods": [...]}
               -> {"draft": {"name", "items": [{"food", "grams", "estimated", "note", "match", "kcal_per_100g"}],
