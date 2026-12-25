@@ -282,8 +282,12 @@ fun MealForm(data: Data, page: Page.Meal, actions: Actions, save: (Entry) -> Uni
             p.draft = FoodDraft(blank).apply { product = true; barcode = code; scanned = true; asked = code }
         })
     }
-    fun saveIt() = save((entry ?: Entry(date = d.date)).copy(date = d.date, items = all, name = d.name.trim(), label = d.label.trim(),
-        place = d.place.trim(), notes = d.notes.trim()))
+    // Read everything when Save is pressed, not when the button was last drawn: the top bar's Save kept an old copy of
+    // the items (a +1 piece tap didn't redraw it), so it saved the grams from before
+    val nowData by rememberUpdatedState(data)
+    val nowSave by rememberUpdatedState(save)
+    fun saveIt() = nowSave((entry ?: Entry(date = d.date)).copy(date = d.date, items = d.items.indices.map { d.built(nowData, it) },
+        name = d.name.trim(), label = d.label.trim(), place = d.place.trim(), notes = d.notes.trim()))
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
     FormTop(if (entry == null) "Log food" else "Edit log", nav.close) {
         TextButton(::saveIt, enabled = all.isNotEmpty()) { Text("Save") }
